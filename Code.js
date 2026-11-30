@@ -236,7 +236,7 @@ const FP_FIELDS = {
 };
 
 /** Change this text whenever you deploy a new version: open pages then offer "Obnovit stránku". */
-const APP_BUILD = '2026-11-30-names-kept';
+const APP_BUILD = '2026-11-30-names-on-load';
 
 const PERF = {
   FULL_READ_CELLS: 15000, // a tab up to this size is read in one call; a bigger one by ID column + matching rows
@@ -1406,7 +1406,10 @@ function publicSettings_(settings) {
 
 /** Active people as the page needs them: name and e-mail (roles stay on the server). */
 function activePeople_(c) {
-  return c.people.filter(p => p.active && p.email).map(p => Object.assign({ name: p.name, email: p.email },
+  const active = c.people.filter(p => p.active && p.email);
+  // a supervisor whose full name is not known yet (cold cache, first load after a deploy): fetch it now – never in a save
+  if (!IN_LOCK_ && active.some(p => p.role === 'SUPERVIZOR' && !hrName_(p.email))) rememberHrNames_();
+  return active.map(p => Object.assign({ name: p.name, email: p.email },
     p.role === 'SUPERVIZOR' ? { sup: 1, name: personLabel_(p) } : {})); // the full name from HR ("Supervizor logistiky: …")
 }
 
@@ -3015,6 +3018,9 @@ function notifAdmin_(c) {
     let osc = oscMap_(t);
     if (all.some(e => !hasOsc_(osc, e)) && Date.now() - OSC_AT_ > 600000) osc = oscMap_(t, true); // just added in HR?
     out.noOsc = all.filter(e => !hasOsc_(osc, e));
+    rememberHrNames_();
+    out.onTurn = c.people.filter(p => p.active && p.email && ['SUPERVIZOR', 'MANAŽER'].includes(p.role))
+      .map(p => ({ role: p.role, email: p.email, name: hrName_(p.email), osc: hasOsc_(osc, p.email) }));
     out.ok = true;
     out.status += 'Zapisuje se do: ' + t.name + '.';
   } catch (e) {
