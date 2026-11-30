@@ -236,7 +236,7 @@ const FP_FIELDS = {
 };
 
 /** Change this text whenever you deploy a new version: open pages then offer "Obnovit stránku". */
-const APP_BUILD = '2026-11-26-hr-names';
+const APP_BUILD = '2026-11-30-names-kept';
 
 const PERF = {
   FULL_READ_CELLS: 15000, // a tab up to this size is read in one call; a bigger one by ID column + matching rows
@@ -1407,7 +1407,7 @@ function publicSettings_(settings) {
 /** Active people as the page needs them: name and e-mail (roles stay on the server). */
 function activePeople_(c) {
   return c.people.filter(p => p.active && p.email).map(p => Object.assign({ name: p.name, email: p.email },
-    p.role === 'SUPERVIZOR' ? { sup: 1, name: hrName_(p.email) || p.name } : {})); // the full name from HR ("Supervizor logistiky: …")
+    p.role === 'SUPERVIZOR' ? { sup: 1, name: personLabel_(p) } : {})); // the full name from HR ("Supervizor logistiky: …")
 }
 
 function clearDecision_(q) {
@@ -2733,14 +2733,41 @@ const HR_CACHE_S = 21600, HR_TRUST_MS = 600000;
 let ORG_AT_ = 0, OSC_AT_ = 0;
 const HR_VERIFIED_ = new Map();
 let HR_NAMES_ = null;
-/** A person's full name as in the HR org chart ("Jan NOVÁK"), by e-mail – only from the cached directory, so it never
- *  opens the HR file (it runs inside saves and checks). '' when unknown: the caller falls back to the name in Lidé. */
+const HR_NAMES_PROP = 'HR_JMENA'; // e-mail → full name of the supervisors and managers (Script Properties, see rememberHrNames_)
+/** A person's full name as in the HR org chart ("Jan NOVÁK"), by e-mail. Never opens the HR file (it runs inside saves,
+ *  checks and page loads): the directory in memory or in the cache, else the names kept by rememberHrNames_. */
 function hrName_(email) {
   if (!HR_NAMES_) {
-    const list = HR_INDEX_ || ((cacheGetBig_(NOTIF.ORG_KEY) || {}).list) || [];
-    HR_NAMES_ = new Map(list.map(p => [p.e, p.n]));
+    const list = HR_INDEX_ || ((cacheGetBig_(NOTIF.ORG_KEY) || {}).list);
+    if (list) HR_NAMES_ = new Map(list.map(p => [p.e, p.n]));
+    else {
+      let kept = {};
+      try { kept = JSON.parse(PropertiesService.getScriptProperties().getProperty(HR_NAMES_PROP) || '{}'); } catch (e) { kept = {}; }
+      HR_NAMES_ = new Map(Object.entries(kept));
+    }
   }
   return HR_NAMES_.get(String(email || '').trim().toLowerCase()) || '';
+}
+/** The name shown for a person on turn: HR full name, else the name in Lidé – unless that is only a role word
+ *  ("Supervizor"), then the e-mail. */
+function personLabel_(p) {
+  const hr = hrName_(p.email);
+  if (hr) return hr;
+  return p.name && !ROLES.concat(['SUPERVIZOR LOGISTIKY', 'MANAGER', 'SUPERVISOR']).map(plain_).includes(plain_(p.name)) ? p.name : p.email;
+}
+/** Outside any lock (the background check): loads the HR directory if the cache lost it, and keeps the full names of
+ *  the supervisors and managers in Script Properties, so page loads and checks always have them. Never fails a check. */
+function rememberHrNames_() {
+  try {
+    if (!sheetRef_(setting_('NOTIFIKACE_TABULKA'))) return;
+    orgChart_();
+    HR_NAMES_ = null;
+    const keep = {};
+    cfg_().people.filter(p => p.active && p.email && ['SUPERVIZOR', 'MANAŽER'].includes(p.role))
+      .forEach(p => { const n = hrName_(p.email); if (n) keep[p.email] = n; });
+    const props = PropertiesService.getScriptProperties(), json = JSON.stringify(keep);
+    if (props.getProperty(HR_NAMES_PROP) !== json) props.setProperty(HR_NAMES_PROP, json);
+  } catch (e) { console.warn('HR names: ' + e.message); }
 }
 
 function disabledRecipients_() {
@@ -2807,7 +2834,7 @@ function orgChart_(fresh) {
   if (HR_INDEX_ && !fresh) return HR_INDEX_;
   const ref = sheetRef_(setting_('NOTIFIKACE_TABULKA'));
   const hit = !fresh && cacheGetBig_(NOTIF.ORG_KEY);
-  if (hit && ref && hit.id === ref.id) { ORG_AT_ = Number(hit.at) || 0; return HR_INDEX_ = hit.list; }
+  if (hit && ref && hit.id === ref.id) { ORG_AT_ = Number(hit.at) || 0; HR_NAMES_ = null; return HR_INDEX_ = hit.list; }
   const source = hrSheet_(), {sh,width,indices} = source;
   const count = Math.max(0, sh.getLastRow() - 1), seen = new Set(), list = [];
   // Bound both the row count and number of cells in each directory read.
@@ -2822,6 +2849,7 @@ function orgChart_(fresh) {
   list.sort((a,b) => a.n.localeCompare(b.n,'cs') || a.e.localeCompare(b.e));
   HR_INDEX_ = list;
   HR_BY_EMAIL_ = null;
+  HR_NAMES_ = null;
   ORG_FRESH_ = true;
   ORG_AT_ = Date.now();
   cachePutBig_(NOTIF.ORG_KEY, {id:ref.id, list, at:ORG_AT_}, HR_CACHE_S);
@@ -3177,7 +3205,7 @@ function stepStartGuess_(key, q, effs) {
 /** Who is on turn – the same as "Další krok" on the page (Index.html, whoNow). */
 function stepWho_(q, status, key, sups) {
   if (status === 'OPATŘENÍ') return '③ Okamžitá opatření – autor hlášení / Team Leader';
-  if (key === 'D') return 'Supervizor logistiky' + (sups.length ? ' – ' + sups.map(p => hrName_(p.email) || p.name).join(', ') : '');
+  if (key === 'D') return 'Supervizor logistiky' + (sups.length ? ' – ' + sups.map(personLabel_).join(', ') : '');
   if (key === 'C') return 'Supervizor / Manažer logistiky – podpis uzavření';
   if (['ANALÝZA', 'AKCE', 'OVĚŘENÍ'].includes(status)) {
     const names = pilotsOf_(q.pilots).map(p => p.name || p.email);
@@ -3331,6 +3359,7 @@ function alertCellEq_(a,b) { return a instanceof Date || b instanceof Date ? new
  * after every save, on every 5-minute check – and every save in the meantime had to wait for it.
  */
 function syncAlerts_(ids, quiet) {
+  if (!quiet || !CacheService.getScriptCache().get('alerts:recent-sweep')) rememberHrNames_(); // full names of who is on turn
   const errors=[];let written=0, removed=0;
   let testSettings=null, states=[];
   const qmap={}, pending=new Set();
