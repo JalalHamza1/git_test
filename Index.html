@@ -1747,7 +1747,7 @@ function boardPage() {
       toast('Koncept zahozen.');
     } }, 'Zahodit')) : null;
   return h('div', null,
-    pageHead('eQRAP', null, // CHANGED: title
+    pageHead(S.cfg.NAZEV || 'eQRAP', null, // the app's name from Nastavení → NAZEV
       canReport() ? h('button', { class: 'btn primary hero-btn', onclick: () => go('new') }, draft ? 'Pokračovat v rozepsaném QRAP' : '+ Nahlásit problém') : null),
     flash ? h('div', { class: 'flash' }, icon('check'), h('span', null, flash.text), h('div', { class: 'grow' }),
       flash.id ? h('button', { class: 'btn small', onclick: () => go('detail', flash.id) }, 'Otevřít ' + flash.id) : null) : null,
