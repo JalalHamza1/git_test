@@ -188,6 +188,15 @@ input[type=checkbox]:focus-visible, input[type=radio]:focus-visible { outline: 2
 .qty-pair > .check-line { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 6px; white-space: nowrap; margin: 0; padding: 0; }
 .qty-pair > .check-line input { flex: 0 0 auto; }
 .pair-f { display: flex; flex-direction: column; gap: 10px; }
+/* ② new QRAP: who the ticked roles reach, by name (updated as roles and people are chosen) */
+.notify-who { margin-top: 10px; padding: 10px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); font-size: 14px; color: var(--ink-2); }
+.notify-who .nw-h { font-weight: 700; color: var(--ink); margin-bottom: 4px; }
+.notify-who ul { margin: 0; padding-left: 18px; }
+.notify-who li { margin: 2px 0; overflow-wrap: anywhere; }
+.notify-who li b { color: var(--ink); font-weight: 600; }
+.form-rows .notify-who { margin: 10px 12px 4px calc(max(170px, 32%) + 36px); }
+.form-rows .grid > .note.ia-example { margin: -6px 12px 0; padding: 0; color: var(--ink-3); font-size: 13.5px; } /* right under its heading */
+.p1-kind { display: block; font-weight: 700; }
 
 /* ---------- forms: question on the left (bold), answer on the right; related questions in a rounded box ---------- */
 .form-rows .grid { grid-template-columns: minmax(0, 1fr); gap: 10px; }
@@ -681,6 +690,7 @@ body.busy #app { pointer-events: none; }
   .form-rows .fld-l { margin-bottom: 4px; }
   .form-rows .fld > :not(.fld-l) { grid-column: 1; }
   .form-rows .pair-f .pslot, .form-rows .note.wide { margin-left: 12px; }
+  .form-rows .notify-who { margin-left: 12px; }
   .howto-steps { grid-template-columns: minmax(0, 1fr); }
   .flow2 > .arrow { display: none; }
   .top-in { padding: 0 16px; gap: 12px; height: auto; min-height: 56px; flex-wrap: wrap; }
@@ -845,6 +855,7 @@ function readBoot() {
 }
 const S = {
   me: BOOT.me || {}, cfg: BOOT.cfg || {}, lists: BOOT.lists || {}, people: BOOT.people || [], meta: BOOT.meta || {},
+  roster: BOOT.roster || { roles: {}, apu: '' }, // role → names of the people who get its alerts (Správa → Notifikace)
   qraps: [], actions: [], effects: [], assess: [], all: false, ver: BOOT.ver || '', configVersion: BOOT.configVersion || '',
   view: 'board', id: null, edit: null, editMode: 'panel', filter: 'open', area: '', range: '', search: '', page: 0, per: 10,
   history: {}, flash: null, adm: null, dashList: 'open', loadedAt: Date.now(), newBuild: false
@@ -878,7 +889,11 @@ const WHEN_HELP = 'Datum a čas zjištění problému (nikoli čas zápisu).';
 const DONE_HELP = 'Kdy bylo hotovo. Prázdné = ještě probíhá.';
 const GOODS_RISK = 'Hrozí riziko u již naskladněného nebo expedovaného zboží a je nutné třídění (sorting)?';
 const IMMEDIATE_TITLE = 'Okamžitá opatření (team leader, operátor, supervizor)';
+const IMMEDIATE_EXAMPLE = '(Příklad: úprava nakládky / DL, v urgentních případech okamžitá telefonická eskalace)';
 const PRODUCTION_ROLE = 'Supervizor výroby';
+const LOGISTICS_ROLE = 'Supervizor logistiky';
+// a new QRAP starts with these roles ticked (they can be unticked) – the same roles the server always offers
+const DEFAULT_ROLES = ['Team Leader', LOGISTICS_ROLE, 'Manažer logistiky', 'Planning manager'];
 const YES_NO = [{ value: 'ANO', label: 'Ano' }, { value: 'NE', label: 'Ne' }];
 
 /**
@@ -887,7 +902,7 @@ const YES_NO = [{ value: 'ANO', label: 'Ano' }, { value: 'NE', label: 'Ne' }];
  */
 const FP_FIELDS = {
   popis: ['safety', 'what', 'whatOther', 'how', 'howOther', 'when', 'zone', 'qty', 'unit', 'nokSituation', 'repeat7',
-    'partVersion', 'finder', 'descWrong', 'descRight', 'notified', 'notifiedOther', 'productionSupervisor'],
+    'partVersion', 'finder', 'descWrong', 'descRight', 'notified', 'notifiedOther', 'productionSupervisor', 'wrongKind'],
   opatreni: ['risk', 'checked', 'wrong', 'restoredAt'],
   smeny: ['shifts'],
   pricina: ['o1', 'o2', 'o3', 'o4', 'o5', 'rootO', 'n1', 'n2', 'n3', 'n4', 'n5', 'rootN', 'learned', 'std', 'stdRef'],
@@ -1146,7 +1161,7 @@ const PHASES = {
 };
 const TIPS = [
   'Tip: Dobrý popis jsou fakta – co přesně je špatně, kde a kolik kusů.',
-  'Tip: SAFETY = ANO označí QRAP červeně a v upozorněních je „SAFETY!“ – vyberte vědomě.', // NOTIF
+  'Tip: Bezpečnost = ANO označí QRAP červeně a v upozorněních je „BEZPEČNOST!“ – vyberte vědomě.', // NOTIF
   'Tip: Fotky skutečného a požadovaného stavu usnadní porovnání.',
   () => 'Tip: Okamžitá opatření ③ mají být hotová do ' + hours3() + ' h od KDY.',
   'Tip: 5× Proč hledá chybu v procesu, ne viníka.',
@@ -1423,7 +1438,7 @@ const hours3 = () => Number(S.cfg.LHUTA_OPATRENI_HODIN) || 24;
 const deadline3 = q => new Date(new Date(q.when || q.created).getTime() + hours3() * 3600e3);
 const actLate = a => !a.done && a.due && a.due < today();
 const isLate = q => isOpen(q) && ((q.status === 'OPATŘENÍ' && deadline3(q) < new Date()) || actsOf(q.id, '⑥').some(actLate));
-const roleName = r => ({ 'MONITOR':'Monitor', 'TEAM LEADER':'Team Leader', 'SUPERVIZOR':'Supervizor', 'MANAŽER': 'Manažer', 'ADMIN': 'Admin' }[r] || '');
+const roleName = r => ({ 'MONITOR':'Monitor', 'TEAM LEADER':'Team Leader', 'SUPERVIZOR':'Supervizor logistiky', 'MANAŽER': 'Manažer logistiky', 'ADMIN': 'Admin' }[r] || '');
 function personName(email) {
   const kiosk = / \(kiosk\)$/.test(email || ''); // older history lines signed on the kiosk
   const e = String(email || '').replace(/ \(kiosk\)$/, '');
@@ -1440,12 +1455,12 @@ const pilotNames = q => pilotsOf(q).map(p => p.name).join(', ');
 const readyToClose = q => q.status === 'SCHVÁLENÍ' || (q.status === 'OVĚŘENÍ' && Array.isArray(q.checklist) && q.checklist.length > 0 && q.checklist.every(c => c.ok));
 /**
  * Who is on turn ("Další krok" on the board and the QRAP page; the alerts say the same, Code.gs stepWho_):
- * ④ the people with role SUPERVIZOR in Lidé, ⑤ ⑥ and the 5 shifts the pilots, the closure signature the position.
+ * ④ the people of Supervizor logistiky in Správa → Notifikace, ⑤ ⑥ and the 5 shifts the pilots, the closure the position.
  */
 function whoNow(q) {
   if (q.status === 'ROZHODNUTÍ') {
-    const names = S.people.filter(p => p.sup).map(p => p.name);
-    return 'Supervizor logistiky' + (names.length ? ': ' + names.join(', ') : '');
+    const names = (S.roster.roles || {})[LOGISTICS_ROLE] || [];
+    return LOGISTICS_ROLE + (names.length ? ': ' + names.join(', ') : '');
   }
   if (readyToClose(q)) return 'Supervizor / Manažer logistiky';
   if (['ANALÝZA', 'AKCE', 'OVĚŘENÍ'].includes(q.status)) return pilotNames(q) ? 'Pilot: ' + pilotNames(q) : 'Pilot: zatím nepřidělen – Supervizor logistiky';
@@ -1606,7 +1621,7 @@ async function setViewAs(role, el) {
   try {
     const b = await api('apiViewAs', role);
     w.end();
-    Object.assign(S, { me: b.me, configVersion:b.configVersion, cfg: b.cfg, lists: b.lists, people: b.people, meta: b.meta || S.meta, adm: null, edit: null });
+    Object.assign(S, { me: b.me, configVersion:b.configVersion, cfg: b.cfg, lists: b.lists, people: b.people, roster: b.roster || S.roster, meta: b.meta || S.meta, adm: null, edit: null });
     S.configVersion = b.configVersion || '';
     loadLists(b);
     fillPeopleList();
@@ -1647,7 +1662,7 @@ function boardPage() {
   const inRange = q => !S.range || Date.now() - new Date(q.when || q.created).getTime() <= Number(S.range) * DAY;
   const notes = {
     all: () => 'Otevřené i uzavřené',
-    open: () => S.qraps.filter(q => isOpen(q) && q.safety === 'ANO').length + '× SAFETY',
+    open: () => S.qraps.filter(q => isOpen(q) && q.safety === 'ANO').length + '× BEZPEČNOST',
     decide: () => '', approve: () => '', late: () => '',
     closed: () => S.all ? 'včetně starších QRAP' : 'za posledních ' + (S.cfg.ZOBRAZIT_UZAVRENE_DNI || 60) + ' dní'
   };
@@ -1770,7 +1785,7 @@ const HAY = new WeakMap();
 function haystack(q) {
   let s = HAY.get(q);
   if (s === undefined) {
-    s = [q.id, q.what, q.whatOther, q.descWrong, q.descRight, q.zone, q.location, q.partVersion, q.materialNo, q.huNo, q.supplier, q.finder, q.how, q.howOther]
+    s = [q.id, q.what, q.whatOther, q.wrongKind, q.descWrong, q.descRight, q.zone, q.location, q.partVersion, q.materialNo, q.huNo, q.supplier, q.finder, q.how, q.howOther]
       .join(' ').toLowerCase();
     HAY.set(q, s);
   }
@@ -1812,7 +1827,8 @@ function newPage() {
   const draft = canReport() && DRAFT.get();
   const d0 = draft || {};
   if (d0.photos && d0.photos.unsafe) setTimeout(() => toast('Text konceptu obnoven. Nedokončené fotky je nutné nahrát znovu.', true), 0);
-  const pv = Object.assign({ when: new Date().toISOString(), zone: S.me.area || '' }, d0.p || {});
+  const pv = Object.assign({ when: new Date().toISOString(), zone: S.me.area || '',
+    notified: DEFAULT_ROLES.filter(r => (S.lists.alert || []).includes(r)).join(', ') }, d0.p || {});
   if (d0.p) pv.nokSituation = d0.p.qtyNA || '';
   let page = null;
   const keep = () => { // the draft, a moment after the last change (and at once when leaving)
@@ -2007,7 +2023,9 @@ const hasWhy = q => [1, 2, 3, 4, 5].some(i => q['o' + i] || q['n' + i]);
 /** CO je za problém (the "jiné" text when chosen) and a short title (CO + the wrong part). */
 const coText = q => (isOther(q.what) && q.whatOther ? q.whatOther : q.what) || '';
 const jakText = q => (isOther(q.how) && q.howOther ? q.howOther : q.how) || '';
-const titleOf = q => coText(q) + (q.descWrong ? ' – ' + q.descWrong : '');
+/** Co je špatně: the choice (not "Jiné") and the text – the same as Code.gs wrongText_. */
+const wrongText = q => [isOther(q.wrongKind) ? '' : q.wrongKind, q.descWrong].filter(Boolean).join(': ');
+const titleOf = q => coText(q) + (wrongText(q) ? ' – ' + wrongText(q) : '');
 const timeOf = iso => { if (!iso) return ''; const d = new Date(iso); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
 const dateOf = iso => (iso ? fmtD(iso) : '');
 
@@ -2195,14 +2213,14 @@ function paperBody(q, big, ed, context) {
 
   // ① POPIS PROBLÉMU
   const part = (kind, key, desc, title, input) => h('div', { class: 'pp-part ' + (kind === 'WRONG' ? 'bad' : 'good') },
-    h('em', null, title), input ? h('div', { class: 'lbl-paper' }, input) : ppText(desc),
+    h('em', null, title), input ? h('div', { class: 'lbl-paper' }, input) : desc && desc.nodeType ? desc : ppText(desc),
     big ? photoSlot(q, kind, key, title) : (q[key] ? h('div', { class: 'pp-flag' }, '📷 foto') : null));
   const numbers = [q.materialNo ? 'č. dílu: ' + q.materialNo : '', q.huNo ? 'HU / DL: ' + q.huNo : '', q.supplier ? 'dodavatel: ' + q.supplier : '']
     .filter(Boolean).join(' · ');
   const c1 = cell(1, h('div', { class: 'p1' },
-    h('div', { class: 'p1-no' + (q.safety === 'ANO' ? ' safety' : ''), title: q.safety === 'ANO' ? 'SAFETY – bezpečnost lidí' : null }, h('div', { class: 'p1-id' }, q.id),
-      E.safety ? h('div', { class: 'p1-safety-e lbl-paper' }, h('b', null, 'SAFETY'), E.safety) : h('div', { class: 'p1-safety' + (q.safety === 'ANO' ? ' on' : ''), title: 'SAFETY: ' + (q.safety === 'ANO' ? 'ANO' : 'ne') }, h('i'),
-        q.safety === 'ANO' ? 'SAFETY' : 'SAFETY: ne')),
+    h('div', { class: 'p1-no' + (q.safety === 'ANO' ? ' safety' : ''), title: q.safety === 'ANO' ? 'BEZPEČNOST – jde o bezpečnost lidí' : null }, h('div', { class: 'p1-id' }, q.id),
+      E.safety ? h('div', { class: 'p1-safety-e lbl-paper' }, h('b', null, 'Bezpečnost'), E.safety) : h('div', { class: 'p1-safety' + (q.safety === 'ANO' ? ' on' : ''), title: 'Bezpečnost: ' + (q.safety === 'ANO' ? 'ANO' : 'ne') }, h('i'),
+        q.safety === 'ANO' ? 'BEZPEČNOST' : 'Bezpečnost: ne')),
     h('div', { class: 'pp-box p1-co' + (E.what ? ' lbl-paper' : '') }, E.what ? [h('span', { class: 'pp-l' }, 'CO je za problém a JAK byl objeven?'),
       E.what, h('div', { class: 'pp-mini' }, 'JAK:'), E.how] : [h('span', { class: 'pp-l' }, 'CO je za problém a JAK byl objeven?'),
       h('div', { class: 'pp-v' }, h('div', null, coText(q)), jakText(q) ? h('div', null, 'JAK: ' + jakText(q)) : null)]),
@@ -2214,7 +2232,9 @@ function paperBody(q, big, ed, context) {
       h('div', null, cb(q.repeat7 === 'ANO', 'ANO'), cb(q.repeat7 === 'NE', 'NE'))]),
     E.finder ? boxE('JMÉNO :', E.finder) : ppBox('JMÉNO :', q.finder),
     h('div', { class: 'pp-box p1-popis' }, h('span', { class: 'pp-l light' }, 'Skutečný a požadovaný stav'),
-      h('div', { class: 'p1-pair' }, part('WRONG', 'photoWrong', q.descWrong, 'Skutečný stav', E.descWrong), part('RIGHT', 'photoRight', q.descRight, 'Požadovaný stav', E.descRight)),
+      h('div', { class: 'p1-pair' }, part('WRONG', 'photoWrong', q.wrongKind ? h('div', { class: 'pp-txt' }, h('b', { class: 'p1-kind' }, q.wrongKind),
+        q.descWrong ? h('div', null, q.descWrong) : null) : q.descWrong, 'Skutečný stav', E.descWrong ? [E.wrongKind, E.descWrong] : null),
+        part('RIGHT', 'photoRight', q.descRight, 'Požadovaný stav', E.descRight)),
       numbers ? h('div', { class: 'sub' }, numbers) : null,
       q.photoException ? h('div', { class: 'sub' }, 'Bez fotek: ' + q.photoException) : null)));
 
@@ -2335,7 +2355,7 @@ function paperList(rows, context) {
         onkeydown: e => { if (e.key === 'Enter') open(); } },
         h('div', { class: 'strip-cap' }, h('b', null, q.id), badge(q),
           isLate(q) ? h('b', null, 'po termínu!') : (whoNow(q) ? h('span', { class: 'sub' }, 'čeká: ' + whoNow(q)) : null),
-          q.safety === 'ANO' ? h('span', { class: 'tag bad' }, 'SAFETY') : null, q.decision === 'ESKALACE' ? h('span', { class: 'tag' }, 'ESKALACE') : null,
+          q.safety === 'ANO' ? h('span', { class: 'tag bad' }, 'BEZPEČNOST') : null, q.decision === 'ESKALACE' ? h('span', { class: 'tag' }, 'ESKALACE') : null,
           h('span', { class: 'grow' }), h('span', { class: 'sub', 'data-age': q.when || q.created }, ago(q.when || q.created)), h('span', { class: 'open-l' }, 'Otevřít →')),
         paperBody(q, false, null, context));
     })));
@@ -2348,7 +2368,7 @@ function qrapCards(rows) {
     const late = isLate(q);
     return h('button', { class: 'qcard' + (q.safety === 'ANO' ? ' safety' : ''), type: 'button', 'aria-label': 'Otevřít ' + q.id,
       onclick: () => go('detail', q.id) },
-      h('div', { class: 'qc-top' }, h('b', null, q.id), badge(q), q.safety === 'ANO' ? h('span', { class: 'tag bad' }, 'SAFETY') : null,
+      h('div', { class: 'qc-top' }, h('b', null, q.id), badge(q), q.safety === 'ANO' ? h('span', { class: 'tag bad' }, 'BEZPEČNOST') : null,
         q.decision === 'ESKALACE' ? h('span', { class: 'tag' }, 'ESKALACE') : null, h('span', { class: 'sub', 'data-age': q.when || q.created }, ago(q.when || q.created))),
       h('div', { class: 'qc-title' }, titleOf(q) || '—'),
       h('div', { class: 'qc-meta' }, h('span', null, '📍 ' + (q.zone || '–')), h('span', null, '🕒 ' + fmtDT(q.when || q.created)),
@@ -2375,7 +2395,7 @@ function detailPage() {
   return h('div', null,
     h('div', { class: 'no-print', style: 'margin-bottom:8px' }, h('button', { type:'button', class:'btn', onclick:() => go('board') }, '← Zpět na tabuli')),
     h('div', { class: 'd-head' },
-      h('h1', null, q.id, badge(q), q.safety === 'ANO' ? h('span', { class: 'tag bad' }, 'SAFETY') : null,
+      h('h1', null, q.id, badge(q), q.safety === 'ANO' ? h('span', { class: 'tag bad' }, 'BEZPEČNOST') : null,
         q.decision === 'ESKALACE' ? h('span', { class: 'tag' }, 'ESKALACE') : null),
       h('button', { class: 'btn no-print', onclick: async () => {
         if ((q.shortages || []).length < q.shortageCount) {
@@ -2539,7 +2559,7 @@ function decisionForm(q) {
   return h('div', null,
     F.checks('shifts', 'Informace všem směnám během 5\' meetingu', shiftsAll),
     h('div', { style: 'margin-top:14px' }, F.radio('decision', 'Rozhodnutí', DECISIONS.map(d => Object.assign({}, d,
-      { disabled: d.value === 'VYŘEŠENO' && q.safety === 'ANO', sub: d.value === 'VYŘEŠENO' && q.safety === 'ANO' ? 'Nelze – SAFETY = ANO.' : d.sub })),
+      { disabled: d.value === 'VYŘEŠENO' && q.safety === 'ANO', sub: d.value === 'VYŘEŠENO' && q.safety === 'ANO' ? 'Nelze – BEZPEČNOST = ANO.' : d.sub })),
     { req: true, onchange: onDecision })),
     h('div', { style: 'margin-top:10px' }, warn),
     h('div', { style: 'margin-top:12px' }, pilots),
@@ -3192,8 +3212,37 @@ function popisForm(v, isNew, photoState, onPhoto) {
   }), split(v.notified).includes(PRODUCTION_ROLE));
   const otherBox = showIf(F.people('notifiedOther', 'Jiné – kdo', { req: true, max: 10, ph: 'Jméno nebo e-mail z HR…' }), split(v.notified).some(isOther));
   const photos = isNew ? photoPicker(photoState, onPhoto) : null;
+  // Co je špatně? = a choice from the list (Správa → Seznamy); the text is optional, required only for "Jiné".
+  // A QRAP from before the list keeps its text: there the choice is not required.
+  const kindReq = isNew || !!v.wrongKind || !v.descWrong;
+  const descReq = kind => isOther(kind) || (!kind && !kindReq);
+  const syncDesc = kind => {
+    const it = F.item('descWrong'), on = descReq(kind);
+    it.req = on;
+    it.box.querySelector('.fld-l .req').hidden = !on;
+    it.box.querySelector('.fld-l .opt').hidden = on;
+    if (!on) it.box.classList.remove('invalid'); // no longer required: no red mark left from "Jiné"
+  };
+  // who the ticked roles reach, by name – a new QRAP only ("Po vytvoření QRAP" is not shown on purpose)
+  const whoBox = isNew ? h('div', { class: 'notify-who', 'aria-live': 'polite' }) : null;
+  const drawWho = () => {
+    if (!whoBox) return;
+    const R = S.roster.roles || {};
+    const ticked = split(F.item('notified').get());
+    const line = (role, names, empty) => h('li', null, h('b', null, role + ': '),
+      names.length ? names.join(', ') : h('span', { class: 'sub' }, empty || 'nikdo není nastaven (Správa → Notifikace)'));
+    fill(whoBox, ticked.length ? [h('div', { class: 'nw-h' }, 'Upozornění dostanou:'), h('ul', null, ticked.map(role => {
+      if (role === PRODUCTION_ROLE) {
+        const chosen = productionBox.hidden ? [] : split(F.item('productionSupervisor').names());
+        return line(role, chosen.concat(S.roster.apu ? ['APU Manager: ' + S.roster.apu] : []), 'vyberte supervizory výroby');
+      }
+      if (isOther(role)) return line('Jiné', (R[role] || []).concat(otherBox.hidden ? [] : split(F.item('notifiedOther').names())), 'vyberte osoby z HR');
+      return line(role, R[role] || []);
+    }))] : null);
+    whoBox.hidden = !ticked.length;
+  };
   const parts = {
-    safety: F.radio('safety', 'SAFETY', YES_NO.map(x => Object.assign({}, x, {disabled:!isNew && v.safety === 'ANO' && !isManager() && x.value === 'NE'})), {req:true, wide:true, hint:!isNew && v.safety === 'ANO' && !isManager() ? 'Označení SAFETY může odebrat jen manažer nebo admin.' : 'Jde o bezpečnost lidí (úraz, pád zboží, VZV…)? Vyberte vědomě.'}),
+    safety: F.radio('safety', 'Bezpečnost', YES_NO.map(x => Object.assign({}, x, {disabled:!isNew && v.safety === 'ANO' && !isManager() && x.value === 'NE'})), {req:true, wide:true, hint:!isNew && v.safety === 'ANO' && !isManager() ? 'Označení BEZPEČNOST může odebrat jen manažer nebo admin.' : 'Jde o bezpečnost lidí (úraz, pád zboží, VZV…)? Vyberte vědomě.'}),
     what: h('div', { class: 'q-group wide' },
       F.select('what', 'CO je za problém?', L.problems || [], { req: true, onchange: x => showIf(whatOther, isOther(x)) }), whatOther),
     how: h('div', { class: 'q-group wide' },
@@ -3203,21 +3252,25 @@ function popisForm(v, isNew, photoState, onPhoto) {
     qty: qtyRow(F, L),
     repeat: F.yesno('repeat7', 'Stejný problém v posledních 7 dnech?', { req: true }),
     finder: F.people('finder', 'Jméno osoby vyplňující formulář', { req: true, max: 1, finder: true, allowLegacy: !isNew, hint: 'Začněte psát jméno nebo e-mail a vyberte osobu z HR.' }),
-    descWrong: F.input('descWrong', 'Co je špatně?', { req: true, rows: 4, help: 'Popište, co jste zjistili (u nedodávek uveďte verze a počet chybějících kusů pro každou verzi).', len: 1000 }),
+    wrongKind: F.select('wrongKind', 'Co je špatně?', L.wrongKinds || [], { req: kindReq, onchange: syncDesc }),
+    descWrong: F.input('descWrong', 'Popis – co přesně je špatně', { req: true, opt: true, rows: 4, help: 'Popište, co jste zjistili (u nedodávek uveďte verze a počet chybějících kusů pro každou verzi). Povinné jen u volby „Jiné“.', len: 1000 }),
     descRight: F.input('descRight', 'Jak to má být?', { rows: 4, help: 'Popište, jak má správný stav vypadat (u nedodávek můžete pole vynechat).', len: 1000 }),
-    notified: h('div', null,
+    notified: h('div', { oninput: drawWho, onchange: drawWho },
       F.checks('notified', 'Kdo by měl být upozorněn?', S.lists.alert || [], { req: true, hint: 'Vyberte alespoň jednu roli.',
         onchange: list => { showIf(otherBox, list.some(isOther)); showIf(productionBox, list.includes(PRODUCTION_ROLE)); } }),
       productionBox,
-      h('div', { style: 'margin-top:8px' }, otherBox))
+      h('div', { style: 'margin-top:8px' }, otherBox),
+      whoBox)
   };
+  syncDesc(v.wrongKind || '');
+  drawWho();
   const groups = [
     h('div', { class: 'grid' }, h('div', { class: 'sub-h wide' }, 'Problém'), parts.safety, parts.what, parts.how),
     h('div', { class: 'grid' }, h('div', { class: 'sub-h wide' }, 'Kdy a kde'), parts.when, parts.zone),
     h('div', { class: 'grid' }, h('div', { class: 'sub-h wide' }, 'Kolik a kdo'), parts.qty, parts.repeat, parts.finder),
     h('div', { class: 'grid' },
       h('div', { class: 'sub-h wide' }, 'Skutečný a požadovaný stav'),
-      h('div', { class: 'pair-f' }, parts.descWrong, photos ? photos.slot('WRONG', 'Skutečný stav') : null),
+      h('div', { class: 'pair-f' }, parts.wrongKind, parts.descWrong, photos ? photos.slot('WRONG', 'Skutečný stav') : null),
       h('div', { class: 'pair-f' }, parts.descRight, photos ? photos.slot('RIGHT', 'Požadovaný stav') : null),
       photos ? h('div', { class: 'wide' }, photos.phoneBtn()) : null)
   ];
@@ -3267,7 +3320,8 @@ function opatreniForm(v, ia, onPaper) {
   };
   const el = h('div', null,
     h('div', { class: 'grid' }, h('div', { class: 'sub-h wide' }, 'Ochranná opatření'), parts.risk),
-    h('div', { class: 'grid' }, h('div', { class: 'sub-h wide' }, 'Okamžitá opatření *'), h('div', { class: 'wide' }, parts.ia), parts.restoredAt));
+    h('div', { class: 'grid' }, h('div', { class: 'sub-h wide' }, 'Okamžitá opatření *'),
+      h('p', { class: 'note wide ia-example' }, IMMEDIATE_EXAMPLE), h('div', { class: 'wide' }, parts.ia), parts.restoredAt));
   return {
     el, parts,
     read() {
@@ -3317,8 +3371,8 @@ function immediateForm(row) {
   const owner = row.ownerEmail ? row.owner + ' <' + row.ownerEmail + '>' : row.owner || '';
   return makeForm(Object.assign({},row,{owner}));
 }
-function immediateOwner(F, row) {
-  return F.people('owner','Kdo',{req:true, max:1, finder:true, allowLegacy:!!row.no,
+function immediateOwner(F, row, label) {
+  return F.people('owner',label || 'Kdo',{req:true, max:1, finder:true, allowLegacy:!!row.no,
     ph:'Jméno nebo e-mail…'});
 }
 function iaTable(existing, whenIso) {
@@ -3385,8 +3439,8 @@ function iaList(existing) {
       h('div', { class: 'ia-head' }, h('b', null, 'Okamžité opatření'),
         h('button', { class: 'link', type: 'button', onclick: () => { item.removed = true; item.el.remove(); DIRTY = true; box.dispatchEvent(new Event('input', {bubbles:true})); } }, 'Odebrat')),
       h('div', { class: 'grid' },
-        F.input('text', 'Co bylo uděláno', { req: true, wide: true, ph: 'např. paleta zablokována, zboží přetříděno', len: 500 }),
-        immediateOwner(F, v || {}),
+        F.input('text', 'Co (bylo uděláno)', { req: true, wide: true, ph: 'např. úprava nakládky / DL, telefonická eskalace', len: 500 }),
+        immediateOwner(F, v || {}, 'Kdo (to udělal)'),
         F.input('done', 'Čas', { type: 'datetime-local', now: true, help: DONE_HELP })));
     items.push(item);
     box.append(item.el);
@@ -3444,7 +3498,7 @@ function decisionEditor(q) {
   const parts = {
     shifts: F.checks('shifts', 'Informace všem směnám (5\' meeting)', shiftsAll),
     decision: F.radio('decision', 'Rozhodnutí', DECISIONS.map(d => Object.assign({}, d,
-      { disabled: d.value === 'VYŘEŠENO' && q.safety === 'ANO', sub: d.value === 'VYŘEŠENO' && q.safety === 'ANO' ? 'Nelze – SAFETY = ANO.' : d.sub })),
+      { disabled: d.value === 'VYŘEŠENO' && q.safety === 'ANO', sub: d.value === 'VYŘEŠENO' && q.safety === 'ANO' ? 'Nelze – BEZPEČNOST = ANO.' : d.sub })),
     { req: true, onchange: onDecision }),
     decisionExtra: h('div', null, warn, pilots),
     decisionNote: F.input('decisionNote', 'Komentář', { rows: 2, hint: 'Povinný u „Problém vyřešen“ a „Eskalace“.' })
@@ -4093,7 +4147,7 @@ function dashPage() {
   const LISTS = {
     open: ['Všechny otevřené', () => true],
     approve: ['Čeká na uzavření', q => FILTERS.approve.test(q)],
-    watch: ['SAFETY a eskalace', q => q.safety === 'ANO' || q.decision === 'ESKALACE'],
+    watch: ['Bezpečnost a eskalace', q => q.safety === 'ANO' || q.decision === 'ESKALACE'],
     late: ['Po termínu', isLate]
   };
   S.dashList = LISTS[S.dashList] ? S.dashList : 'open';
@@ -4135,6 +4189,7 @@ function dashPage() {
       h('div', { class: 'cols3' },
         barList('Podle zóny (90 dní)', count(recent, 'zone'), label => { S.area = label; S.filter = 'open'; go('board'); }),
         barList('Jak byl objeven (90 dní)', count(recent, 'how'), label => { S.search = label; go('board'); }),
+        barList('Co je špatně (90 dní)', count(recent.filter(q => q.wrongKind), 'wrongKind'), label => { S.search = label; go('board'); }),
         h('div', { class: 'card' }, h('h2', null, 'Konečné akce po termínu'),
           lateActs.length ? h('table', { class: 'people' }, h('tr', null, h('th', null, 'Pilot'), h('th', null, 'Počet'), h('th', null, 'Nejstarší plán')),
             [...byOwner.entries()].sort((a, b) => b[1].length - a[1].length).map(([o, list]) => h('tr', null, h('td', null, o), h('td', null, list.length),
@@ -4150,9 +4205,16 @@ const SETTING_LABELS = {
   LHUTA_OPATRENI_HODIN: 'Lhůta ③ okamžitá opatření (hodin)', ZOBRAZIT_UZAVRENE_DNI: 'Uzavřené QRAP na tabuli (dní)',
   ODKAZ_APLIKACE: 'Odkaz aplikace (do upozornění a QR kódu)' // NOTIF
 };
-const ROLE_HELP = { '':'vlastní hlášení a přidělená práce', 'MONITOR':'pouze čtení',
+const ROLE_HELP = { '':'vlastní hlášení a přidělená práce', 'MONITOR':'pouze čtení (nástěnná tabule)',
   'TEAM LEADER':'okamžitá opatření a ověření směn', 'SUPERVIZOR':'rozhodnutí, piloti, uzavření a hodnocení',
   'MANAŽER':'také zrušení, odemčení a znovuotevření QRAP', 'ADMIN':'všechna oprávnění včetně Správy' };
+// what being in a role of Správa → Notifikace means (the rights go with the first three)
+const NOTIF_ROLE_HELP = {
+  'Team Leader': 'Práva Team Leadera: ③ okamžitá opatření a ověření směn.',
+  'Supervizor logistiky': 'Práva supervizora: rozhodnutí ④, piloti, uzavření, hodnocení. Je „na řadě“ u ④ a podpisu uzavření, po 24 h dostane připomínku.',
+  'Manažer logistiky': 'Práva manažera: také zrušení, odemčení a znovuotevření QRAP. Po 48 h dostane eskalaci.',
+  'Planning manager': 'Jen upozornění (bez dalších práv).'
+};
 
 function fillPeopleList() {
   const list = document.getElementById('people-list'); if (!list) return;
@@ -4168,7 +4230,7 @@ function adminPage() {
   const open = edit => leaveOk().then(ok => { if (!ok) return; DIRTY = false; S.edit = edit; draw(); });
   const saved = (res, unit) => {
     S.adm = res;
-    Object.assign(S, { people: res.boot.people, configVersion:res.boot.configVersion, lists: res.boot.lists, cfg: res.boot.cfg,  });
+    Object.assign(S, { people: res.boot.people, roster: res.boot.roster || S.roster, configVersion:res.boot.configVersion, lists: res.boot.lists, cfg: res.boot.cfg });
     fillPeopleList();
     const key = unit && unit.dataset.adminUnit;
     if (key === 'people') S.edit = null;
@@ -4200,7 +4262,7 @@ function adminPage() {
     } }, p ? 'Uložit' : 'Přidat osobu');
     return h('div', { class: 'act-form' }, h('div', { class: 'grid' },
       F.input('name', 'Jméno', { req: true, len: 100 }), F.input('email', 'E-mail (firemní účet Google)', { req: true, type: 'email' }),
-      F.select('role', 'Role', S.adm.roles.map(r => ({ value: r, label: r + ' – ' + ROLE_HELP[r] })), { ph: '— bez role (uživatel) —' }),
+      F.select('role', 'Role', S.adm.roles.map(r => ({ value: r, label: r + ' – ' + ROLE_HELP[r] })), { ph: '— bez role —' }),
       F.select('area', 'Zóna', S.lists.zones || [], { ph: '— všechny zóny —' }),
       F.toggle('active', 'Aktivní (po deaktivaci ztratí přístup do aplikace)', { wide: true }),
       F.toggle('mail', 'Může dostávat upozornění (vypnuto = žádné, ani když je v seznamech Správa → Notifikace)', { wide: true })), // NOTIF
@@ -4209,36 +4271,41 @@ function adminPage() {
   function peopleCard() {
     const people = S.adm.people.slice().sort((a, b) => (b.active - a.active) || a.name.localeCompare(b.name, 'cs'));
     return h('div', { class: 'card' },
-      h('div', { class: 'p-head' }, h('h2', null, 'Lidé a role (' + people.length + ')'), h('div', { class: 'grow' }),
+      h('div', { class: 'p-head' }, h('h2', null, 'Admini (' + people.length + ')'), h('div', { class: 'grow' }),
         S.edit === 'person:new' ? null : h('button', { class: 'btn small primary', onclick: () => open('person:new') }, '+ Přidat osobu')),
       S.edit === 'person:new' ? personForm(null) : null,
       h('div', { class: 'slots-wrap' }, h('table', { class: 'people' },
         h('tr', null, ['Jméno', 'E-mail', 'Role', 'Zóna', 'Stav', 'Upozornění', ''] /* NOTIF */.map(x => h('th', null, x))),
         people.map(p => (S.edit === 'person:' + p.row ? h('tr', null, h('td', { colspan: 7 }, personForm(p)))
           : h('tr', { class: p.active ? '' : 'inactive' }, h('td', null, h('b', null, p.name)), h('td', null, p.email),
-            h('td', null, p.role ? h('span', { class: 'tag' }, roleName(p.role)) : h('span', { class: 'sub' }, 'uživatel')),
+            h('td', null, p.role ? h('span', { class: 'tag' }, roleName(p.role)) : h('span', { class: 'sub' }, 'bez role')),
             h('td', null, p.area || h('span', { class: 'sub' }, 'všechny')), h('td', null, p.active ? 'aktivní' : 'neaktivní'),
             h('td', null, p.mail !== false && p.active ? h('span', { class: 'badge ok' }, 'ano') : h('span', { class: 'badge muted' }, 'ne')),
             h('td', null, h('button', { class: 'btn small ghost', onclick: () => open('person:' + p.row) }, 'Upravit'))))))),
-      h('p', { class: 'sub' }, 'Lidé se nemažou – nastavte „neaktivní“. Oprávnění přidělujte konkrétním firemním účtům. Účtu nástěnné tabule přidělte roli MONITOR. ' +
-        'Kdo není na seznamu, může aplikaci používat jako uživatel. Kdo dostává upozornění, se nastavuje v kartě Notifikace; ' + // NOTIF
-        'Upozornění = ne osobě vypne všechna upozornění.')); // NOTIF
+      h('p', { class: 'sub' }, 'Tady jsou jen admini (role ADMIN) a účet nástěnné tabule (role MONITOR). Team Leader, Supervizor logistiky ' +
+        'a Manažer logistiky se nastavují v kartě Notifikace – kdo je tam, dostává upozornění i práva té role. ' +
+        'Kdo není nikde, může aplikaci používat jako uživatel. Osoby se nemažou: „neaktivní“ = bez přístupu do aplikace, ' +
+        'Upozornění = ne vypne osobě všechna upozornění.')); // NOTIF
   }
   // NOTIF: who gets notifications – the only place that decides it (nobody else gets anything)
   function notifCard() {
     const n = S.adm.notif || { create: [], roles: [], status: '', ok: false, noOsc: [], off: [] };
-    const values = { create:n.create.join(', '), spuSupervisor:n.spuSupervisor || '', testMode:n.testMode || 'NORMAL', testRecipient:n.testRecipient || '' };
+    // "Name <e-mail>": the chips show the HR name, the form still sends only the e-mail
+    const who = e => n.names && n.names[e] ? n.names[e] + ' (' + e + ')' : e;
+    const named = list => list.map(e => n.names && n.names[e] ? n.names[e].replace(/[,<>]/g, ' ').trim() + ' <' + e + '>' : e).join(', ');
+    const values = { create:named(n.create), spuSupervisor:named(split(n.spuSupervisor)), testMode:n.testMode || 'NORMAL', testRecipient:named(split(n.testRecipient)) };
     const roles = n.roles.map((role, index) => {
       const key = 'role' + index;
-      values[key] = role.emails.join(', ');
+      values[key] = named(role.emails);
       return { key, label: role.role };
     });
     const form = makeForm(values);
     const options = { max: 500, configuredRecipients: true };
     const create = form.people('create', 'Po vytvoření QRAP', {
-      ...options, hint: 'Dostanou upozornění o každém novém QRAP.'
+      ...options, help: 'Dostanou upozornění o každém novém QRAP. Ve formuláři QRAP se nezobrazují (skrytí příjemci).'
     });
-    const roleFields = roles.map(role => form.people(role.key, role.label, options));
+    const roleFields = roles.map(role => form.people(role.key, role.label,
+      Object.assign({}, options, { help: NOTIF_ROLE_HELP[role.label] || 'Jen upozornění, když je role ve QRAP zaškrtnutá.' })));
     const tester = showIf(form.people('testRecipient','Testovací příjemce',{max:1,req:true}),
       n.testMode === 'ONE');
     const testMode = form.select('testMode','Testovací režim',[
@@ -4262,19 +4329,20 @@ function adminPage() {
       h('p', { class: 'sub' }, 'PUSH dostanou příjemci po vytvoření QRAP, označené role, lidé vybraní v poli Jiné, piloti a vlastníci akcí ⑥. PUSH platí 5 hodin, potom aktivni. Po uzavření nebo zrušení QRAP se jeho upozornění odstraní.'),
       h('p', { class: 'note' + (n.ok ? '' : ' warn') }, n.status),
       n.linkWarning ? h('p',{class:'note warn'},n.linkWarning) : null,
-      n.onTurn && n.onTurn.length ? h('p', { class: 'sub' }, 'Na řadě v QRAP (role v Lidé): ', n.onTurn.map((p, i) => [i ? ' · ' : '',
-        (p.role === 'SUPERVIZOR' ? 'Supervizor logistiky' : 'Manažer') + ': ',
-        p.name ? h('b', null, p.name) : h('b', { class: 'late-txt' }, p.email + ' – nenalezen v HR (zkontrolujte e-mail v Lidé)'),
+      n.noSupervisor ? h('p', { class: 'note warn' }, 'V roli Supervizor logistiky nikdo není – rozhodnutí ④ a uzavření nikomu nepřijdou. Doplňte ho níže.') : null,
+      n.onTurn && n.onTurn.length ? h('p', { class: 'sub' }, 'Na řadě v QRAP: ', n.onTurn.map((p, i) => [i ? ' · ' : '',
+        p.role + ': ',
+        p.name ? h('b', null, p.name) : h('b', { class: 'late-txt' }, p.email + ' – nenalezen v HR'),
         p.name && !p.osc ? ' (chybí OSČ – nedostane upozornění)' : ''])) : null,
       n.workerWarning ? h('p',{class:'note warn'},n.workerWarning) : h('p',{class:'sub'},'Automatická kontrola upozornění je zapnutá (5 minut).'),
       n.syncError ? h('p',{class:'note warn'},'Poslední kontrola: '+n.syncError) : null,
-      n.noOsc && n.noOsc.length ? h('p', { class: 'note warn' }, 'Nemají OSC v tabulce upozornění – nedostanou nic: ' + n.noOsc.join(', ')) : null,
-      n.off && n.off.length ? h('p', { class: 'note warn' }, 'Vypnutí v Lidé (neaktivní nebo Upozornění = ne) – nedostanou nic: ' + n.off.join(', ')) : null,
+      n.noOsc && n.noOsc.length ? h('p', { class: 'note warn' }, 'Nemají OSC v tabulce upozornění – nedostanou nic: ' + n.noOsc.map(who).join(', ')) : null,
+      n.off && n.off.length ? h('p', { class: 'note warn' }, 'Vypnutí v kartě Admini (neaktivní nebo Upozornění = ne) – nedostanou nic: ' + n.off.map(who).join(', ')) : null,
       n.orphans && n.orphans.length ? h('p', { class: 'note warn' }, 'Role, které už nejsou v seznamu „Kdo by měl být upozorněn“ (e-maily jsou uložené v listu Notifikace, nikdo je nedostane): ' + n.orphans.join(', ')) : null, // AUDIT-M1
       h('div',{class:'grid'},testMode,tester),
       h('p',{class:'sub'},'Test se použije na nové QRAP. Během testování jsou další upozornění běžným příjemcům pozastavena. Testovací QRAP zůstanou testovací i po návratu do běžného provozu.'),
       h('div', { class: 'grid' }, create),
-      h('div', { class: 'sub-h', style: 'margin-top:16px' }, 'Kdo by měl být upozorněn? – příjemci podle role'),
+      h('div', { class: 'sub-h', style: 'margin-top:16px' }, 'Kdo by měl být upozorněn? – lidé v rolích (dostanou upozornění; první tři role mají i práva)'),
       h('div', { class: 'cols3' }, roleFields),
       h('h3',{class:'sub-h'},'APU Manager'),
       n.spuNeedsSelection ? h('p',{class:'note warn'},'V předchozím nastavení bylo více různých příjemců APU. Vyberte jednoho supervizora SPU a uložte notifikace.') : null,
@@ -4356,7 +4424,7 @@ function adminPage() {
   if (S.adm) draw();
   else api('apiAdminData').then(res => { S.adm = res; draw(); }).catch(e => { box.removeAttribute('aria-busy'); fill(box, note(errText(e))); });
   return h('div', null,
-    pageHead('Správa', 'Lidé, seznamy a nastavení aplikace. Změny platí hned (ostatní uživatelé po obnovení stránky).', null, 'Správa'),
+    pageHead('Správa', 'Admini, notifikace a role, seznamy a nastavení aplikace. Změny platí hned (ostatní uživatelé po obnovení stránky).', null, 'Správa'),
     box);
 }
 
@@ -4368,16 +4436,16 @@ function helpPage() {
     ['Team Leader','Také doplňuje ③ a ověřuje směny.'],
     ['Pilot QRAP','Na přiděleném QRAP upravuje ⑤, řídí ⑥ a ověřuje směny.'],
     ['Vlastník akce','U své akce zaznamenává dokončení, poznámku a důkaz.'],
-    ['Supervizor','Upravuje otevřené části, přiděluje piloty, podepisuje ④ a uzavření, přidává ⑦.'],
-    ['Manažer','Také může odebrat SAFETY, odemknout, zrušit a znovu otevřít QRAP.'],
+    ['Supervizor logistiky','Upravuje otevřené části, přiděluje piloty, podepisuje ④ a uzavření, přidává ⑦.'],
+    ['Manažer logistiky','Také může odebrat označení Bezpečnost, odemknout, zrušit a znovu otevřít QRAP.'],
     ['Admin','Má také přístup do Správy a archivu.']
   ];
   const steps = [
-    ['alert', 'Problém', 'Vyberte, CO je za problém a JAK byl objeven. SAFETY = jde o bezpečnost lidí.'],
+    ['alert', 'Problém', 'Vyberte, CO je za problém a JAK byl objeven. Bezpečnost = jde o bezpečnost lidí.'],
     ['clock', 'Kdy a kde', 'Kdy jste problém našli (tlačítko „Teď“) a ve které zóně.'],
     ['user', 'Kolik a kdo', 'Uveďte počet vadných nebo nedokončených dílů, případně verzi. Označte, zda se problém opakuje, a vyberte své jméno z HR.'],
-    ['camera', 'Popis', 'Popište skutečný stav. Můžete doplnit požadovaný stav a přiložit fotografie.'],
-    ['bell', 'Upozornění', 'Vyberte, kdo má dostat PUSH. U možnosti Supervizor výroby vyberte jednoho nebo více lidí z HR. PUSH dostane také APU Manager nastavený správcem.'],
+    ['camera', 'Popis', 'Vyberte, co je špatně, a případně to popište (u „Jiné“ povinně). Můžete doplnit požadovaný stav a přiložit fotografie.'],
+    ['bell', 'Upozornění', 'Team Leader, Supervizor logistiky, Manažer logistiky a Planning manager jsou předvybraní. Pod volbou uvidíte, kdo upozornění dostane. U Supervizora výroby vyberte lidi z HR – PUSH dostane také APU Manager.'],
     ['shield', 'Opatření', 'Odpovězte na otázku o riziku a třídění. Zapište alespoň jedno opatření a vyberte odpovědnou osobu z HR. Čas doplňte po dokončení.'],
     ['done', 'Kontrola a odeslání', 'Zkontrolujte údaje a stiskněte „Odeslat ✓“. Obrazovka se vrátí na tabuli.']
   ];
@@ -4405,7 +4473,7 @@ function helpPage() {
           h('div', { class: 'slots-wrap' }, h('table', { class: 'roles' },
             h('tr', null, h('th',null,'Role nebo přidělení'), h('th',null,'Oprávnění')),
             rows.map(r => h('tr', null, r.map(c => h('td', null, c)))))),
-          h('p', { class: 'sub', style: 'margin-top:10px' }, 'Vaše role: ' + (roleName(S.me.role) || 'uživatel').toLowerCase() + '.')))));
+          h('p', { class: 'sub', style: 'margin-top:10px' }, 'Vaše role: ' + (roleName(S.me.role) || 'uživatel') + '. Role přiděluje admin ve Správě → Notifikace.')))));
 }
 
 // ------------------------------------------------------------------ 9c. REFRESH AND START
@@ -4538,6 +4606,7 @@ async function refreshList(quiet, btn, all) {
         });
       }
       if (res.people) { S.people = res.people; fillPeopleList(); }
+      if (res.roster) S.roster = res.roster;
       if (!res.unchanged) loadLists(res);
       S.loadedAt = Date.now();
       if (['board','dash'].includes(S.view)) {
@@ -4605,10 +4674,10 @@ function start() {
     recoverStartup();
     return;
   }
-  Object.assign(S, {me:BOOT.me, cfg:BOOT.cfg, lists:BOOT.lists, people:BOOT.people, meta:BOOT.meta, configVersion:BOOT.configVersion || ''});
+  Object.assign(S, {me:BOOT.me, cfg:BOOT.cfg, lists:BOOT.lists, people:BOOT.people, roster:BOOT.roster || S.roster, meta:BOOT.meta, configVersion:BOOT.configVersion || ''});
   loadLists(BOOT);
   sendingBack(); // a background send cut off by a closed tab: the form is the draft again (a resend never duplicates)
-  ['qraps','actions','effects','assess','people','cfg','lists','meta'].forEach(key => delete BOOT[key]);
+  ['qraps','actions','effects','assess','people','roster','cfg','lists','meta'].forEach(key => delete BOOT[key]);
   fillPeopleList();
   const p = BOOT.params || {};
   S.view = p.id ? 'detail' : (['new', 'help', 'dash'].includes(p.view) ? p.view : 'board');

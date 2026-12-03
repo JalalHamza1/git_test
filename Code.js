@@ -8,7 +8,7 @@
  *   Google Sheet = database + all settings. Keep it (and the folder "eQRAP fotky") in a shared drive and do NOT
  *                  share it with the users – the web app runs as its deployer and needs no Sheet access for them.
  *                  data tabs:     Problémy, Akce, Ověření, Hodnocení, Historie
- *                  settings tabs: Lidé, Seznamy, Nastavení   (admins edit them on the page "Správa" or in the Sheet)
+ *                  settings tabs: Admini, Notifikace, Seznamy, Nastavení   (admins edit them on the page "Správa" or in the Sheet)
  *   Code.gs      = reads/writes the Sheet, checks what is possible, writes notifications
  *   PhotoHandoff.gs = the phone photo hand-off (QR code on the kiosk → photos taken on a company phone)
  *   Index.html   = the whole screen; it receives all data when the page opens, so clicking around is instant
@@ -41,13 +41,18 @@
  *     Správa → Notifikace, plus selected HR people in Jiné, QRAP pilots and action owners. No e-mails are sent.
  *   - Only the columns the page needs are sent to it (Q_PUB …); the photo folder ID lives in Script Properties.
  *
- * ROLES (tab Lidé, column Role). Everybody works with their own Google account – every step is signed with it.
- *   MONITOR   read only. An ordinary account reports and edits its own early sections. Assignments grant scoped rights.
- *   TEAM LEADER handles containment and shift checks. SUPERVIZOR signs decisions, assigns pilots, closes and assesses.
- *   MANAŽER   like a user + cancel / reopen / unlock a QRAP (always with a reason in the history),
- *             and the dashboard "Přehled manažera"
+ * ROLES. Everybody works with their own Google account – every step is signed with it. ONE place for people:
+ *   Správa → Notifikace. Who is in a role there gets its alerts and its rights (several roles: the highest wins):
+ *   Team Leader           = TEAM LEADER: containment and shift checks.
+ *   Supervizor logistiky  = SUPERVIZOR: signs decisions, assigns pilots, closes and assesses; on turn at ④ and closure.
+ *   Manažer logistiky     = MANAŽER: like a supervisor + cancel / reopen / unlock (always with a reason in the
+ *                           history) and the dashboard "Přehled manažera"; gets the 48 h escalations.
+ *   Planning manager and the other roles: alerts only. An ordinary account reports and edits its own early sections.
+ * Tab Admini (column Role) holds only ADMIN and MONITOR, plus Aktivní = NE (no access) and E-maily = NE (no alerts).
+ *   MONITOR   read only (the board display account).
  *   ADMIN     like MANAŽER + the page "Správa" (people, lists, settings) and "Zobrazit jako". There can be several
- *             admins. A trusted workbook maintainer can restore a missing admin in Lidé.
+ *             admins. A trusted workbook maintainer can restore a missing admin in Admini.
+ * The tab was called "Lidé" and held all roles; the first run after the update moves them (movePeopleToNotif_).
  *
  * DEPLOYMENT – Execute as: Me · Who has access: anyone in the organisation (never "Anyone").
  * HANDOVER – if the deployer leaves, another admin follows the tab "Předání aplikace" (setup writes it).
@@ -65,13 +70,14 @@
 
 const TAB = {
   qraps: 'Problémy', shortages: 'Nedodávky', actions: 'Akce', effects: 'Ověření', assess: 'Hodnocení', log: 'Historie',
-  people: 'Lidé', lists: 'Seznamy', settings: 'Nastavení'
+  people: 'Admini', lists: 'Seznamy', settings: 'Nastavení'
 };
+const OLD_PEOPLE_TAB = 'Lidé'; // the tab Admini before the move of the roles to Notifikace (still found by this name)
 const HANDOVER_TAB = 'Předání aplikace';
-// Tab Lidé, column "E-maily": ANO or empty = the person gets the app's e-mails, NE = none at all. Found by its header,
+// Tab Admini, column "E-maily": ANO or empty = the person gets the app's e-mails, NE = none at all. Found by its header,
 // so it may sit in any column (setup and Správa add it as column F when it is missing).
 const PEOPLE_MAIL = 'E-maily';
-const CFG_KEY = 'cfg:test1'; // cache key of cfg_ – a new name, so a cache from the previous version (without "Notifikace") is never used // NOTIF
+const CFG_KEY = 'cfg:test2'; // cache key of cfg_ – a new name, so a cache from the previous version (without the list wrongKinds) is never used
 
 // [name used in the code, column header in the Sheet]. Do not rename these headers in the Sheet.
 const COLS = {
@@ -84,7 +90,7 @@ const COLS = {
     ['qty', '① KOLIK?'], ['unit', '① Jednotka'], ['nokSituation', '① NOK situace bez kusů'],
     ['repeat7', '① Stejný problém v posledních 7 dnech?'], ['repeatRef', '① Opakovaný QRAP'],
     ['finder', '① JMÉNO'],
-    ['descWrong', '① Skutečný stav'], ['descRight', '① Požadovaný stav'],
+    ['wrongKind', '① Co je špatně – výběr'], ['descWrong', '① Skutečný stav'], ['descRight', '① Požadovaný stav'],
     ['materialNo', '① Číslo materiálu'], ['huNo', '① Číslo HU / dodacího listu'], ['supplier', '① Dodavatel'],
     ['partVersion', '① Verze'],
     ['photoWrong', '① Foto skutečného stavu'], ['photoRight', '① Foto požadovaného stavu'], ['photoException', '① Výjimka – proč nejsou fotky'],
@@ -138,12 +144,13 @@ const DATE_KEYS = ['due', 'dueFirst', 'date'];
 const KEY_FIELD = { 'Nedodávky': 'qrapId', 'Operace': 'key', 'Problémy': 'id', 'Akce': 'qrapId', 'Ověření': 'qrapId', 'Hodnocení': 'qrapId', 'Historie': 'qrapId' };
 
 // Tab "Nastavení": [key, default value, explanation shown next to it]. The photo folder ID is in Script Properties.
+const APP_NAME = 'eQRAP – ponížené nakládky a bezpečnost';
 const SETTINGS = [
-  ['NAZEV', 'eQRAP', 'Název aplikace – nahoře na stránce a v e-mailech.'],
+  ['NAZEV', APP_NAME, 'Název aplikace – nahoře na stránce a v e-mailech.'],
   ['LOGO_URL', '', 'Veřejný odkaz na obrázek loga (nebo Base64 kód).'],
   ['EMAILY', 'ANO', 'ANO = posílat upozornění, NE = neposílat (např. při zkoušení). Kdo je dostane: Správa → Notifikace.'], // NOTIF
   ['NOTIFIKACE_TABULKA', '', 'Odkaz na tabulku upozornění (Můj plán) – zapisuje se do listů „Alerts_eQRAP Log“ a „Alerts_eQRAP Log_Safety“. Prázdné = upozornění se nikam nezapisují.'], // NOTIF
-  ['NOTIFIKACE_APLIKACE', 'eQRAP', 'Co se zapíše do sloupce „Aplikace“ v tabulce upozornění.'], // NOTIF
+  ['NOTIFIKACE_APLIKACE', APP_NAME, 'Co se zapíše do sloupce „Aplikace“ v tabulce upozornění.'], // NOTIF
   ['LHUTA_OPATRENI_HODIN', 24, 'Do kolika hodin od KDY mají být hotová ③ okamžitá opatření.'],
   ['ZOBRAZIT_UZAVRENE_DNI', 60, 'Kolik dní zpět se na přehledu ukazují uzavřené problémy.'],
   ['ODKAZ_APLIKACE', '', 'Adresa webové aplikace končící /exec (Nasadit → Spravovat nasazení → Webová aplikace → URL). POVINNÉ pro odkazy v upozorněních a QR kód pro telefon – bez ní vedou na testovací adresu /dev, kterou ostatní neotevřou. Při „Nová verze“ se adresa nemění, při „Nová implementace“ ano.']
@@ -152,12 +159,25 @@ const PUBLIC_SETTINGS = ['NAZEV', 'LOGO_URL', 'LHUTA_OPATRENI_HODIN', 'ZOBRAZIT_
 const FOLDER_PROP = 'FOTKY_SLOZKA_ID';
 
 // Tab "Seznamy": [name in code, column header, default values]. The admin edits the values in the Sheet.
+const TL_ROLE = 'Team Leader';
 const LOGISTICS_ROLE = 'Supervizor logistiky';
+const MANAGER_ROLE = 'Manažer logistiky';
+const PLANNING_ROLE = 'Planning manager';
 const PRODUCTION_ROLE = 'Supervizor výroby';
+// "Kdo by měl být upozorněn?" always offers these roles (Seznamy cannot drop them); a new QRAP has the first four ticked.
+const FIXED_ROLES = [TL_ROLE, LOGISTICS_ROLE, MANAGER_ROLE, PLANNING_ROLE, PRODUCTION_ROLE];
+// The people of these roles in Správa → Notifikace get the rights that go with them – the highest one first.
+const ROLE_RIGHTS = [[MANAGER_ROLE, 'MANAŽER'], [LOGISTICS_ROLE, 'SUPERVIZOR'], [TL_ROLE, 'TEAM LEADER']];
+const ADMIN_ROLES = ['ADMIN', 'MONITOR']; // what tab Admini still decides
 const ROUTE_PREFIX = 'Výroba → APU: '; // older notification settings
 const SPU_RECIPIENT = 'APU Manager';
 const SPU_RECIPIENT_OLD = 'Supervizor SPU'; // the row name before the rename – still read until Správa saves again
-function alertRole_(value) { return plain_(value) === 'SUPERVIZOR' ? LOGISTICS_ROLE : value; }
+/** One spelling per role: "Supervizor" (older) = Supervizor logistiky, "team leader" = Team Leader … */
+function alertRole_(value) {
+  const p = plain_(value);
+  if (p === 'SUPERVIZOR' || p === 'SUPERVISOR') return LOGISTICS_ROLE;
+  return FIXED_ROLES.find(r => plain_(r) === p) || String(value == null ? '' : value).trim();
+}
 function alertRoles_(value) { return [...new Set(list_(multi_(value)).map(alertRole_))].join(', '); }
 
 const LISTS = [
@@ -167,16 +187,15 @@ const LISTS = [
   ['how', 'JAK byl objeven', ['příjem zboží', 'skladování', 'vychystávání', 'balení', 'kontrola expedice', 'inventura',
     'reklamace zákazníka', 'dodávka dodavatele', 'jiné']],
   ['units', 'Jednotky', ['ks', 'krabice', 'palety', 'manipulační jednotky']],
-  ['alert', 'Kdo byl upozorněn', ['Team Leader', LOGISTICS_ROLE, PRODUCTION_ROLE, 'Údržba', 'Kvalita', 'Vedoucí skladu', 'Logistika / nákup', 'jiné']],
+  ['alert', 'Kdo byl upozorněn', FIXED_ROLES.concat(['Údržba', 'Kvalita', 'Vedoucí skladu', 'Logistika / nákup', 'jiné'])],
+  ['wrongKinds', 'Co je špatně – výběr', ['Hotové produkty nebyly včas připraveny výrobou', 'Dopravce nepřijel včas',
+    'Nedostatek operátorů pro expedici', 'Technický / administrativní problém s expedicí', 'Výpadek elektrického proudu', 'Jiné']],
   ['shifts', 'Směny', ['Ranní', 'Odpolední', 'Noční', 'Víkend']]
 ];
 
-// Example people written by setup. The admin replaces them with real colleagues.
+// Example row written by setup (tab Admini). Supervisors, managers and team leaders go to Správa → Notifikace.
 const EXAMPLE_PEOPLE = [
-  ['Jana Nováková', 'jana.novakova@example.com', 'MANAŽER', 'Expedice', 'ANO'],
-  ['Petr Svoboda', 'petr.svoboda@example.com', '', 'Sklad', 'ANO'],
-  ['Eva Dvořáková', 'eva.dvorakova@example.com', 'MANAŽER', '', 'ANO'],
-  ['Tomáš Černý', 'tomas.cerny@example.com', '', 'Expedice', 'ANO']
+  ['Nástěnná tabule', 'tabule@example.com', 'MONITOR', '', 'ANO']
 ];
 
 // What setup writes into the tab "Předání aplikace" – the steps when the person who deployed the app leaves.
@@ -186,7 +205,7 @@ const HANDOVER = [
   ['2. Spustit jako: Já. Kdo má přístup: kdokoli v organizaci. → Nasadit.'],
   ['3. Nový odkaz zapíše do listu Nastavení → ODKAZ_APLIKACE a pošle ho kolegům.'],
   ['4. Menu eQRAP → Zapnout denní dopsání čekajících upozornění. Nový účet musí mít právo upravovat tabulku upozornění (Nastavení → NOTIFIKACE_TABULKA).'], // NOTIF
-  ['5. V listu Lidé musí být aspoň jeden aktivní ADMIN, který ve firmě zůstává.'],
+  ['5. V listu Admini musí být aspoň jeden aktivní ADMIN, který ve firmě zůstává.'],
   ['6. Menu eQRAP → Nastavit tabulku (zkontroluje složku na fotky ve vlastnostech skriptu).'],
   ['Upravovat tuto tabulku smí jen admini: kdo ji může upravit, může upravit i skript a spustit ho pod účtem toho, kdo aplikaci nasadil.'],
   ['Tabulka i složka „eQRAP fotky“ patří do sdíleného disku, aby nezávisely na jednom člověku.']
@@ -208,7 +227,7 @@ const CHECK_LABELS = ['QRAP je ve stavu Ověření 5 směn', 'kořenová příč
 
 // What the page gets of each row – nothing more (no editor accounts, no internal columns).
 const Q_PUB = ['id', 'status', 'created', 'safety', 'what', 'whatOther', 'how', 'howOther', 'when', 'zone', 'location',
-  'qty', 'unit', 'nokSituation', 'repeat7', 'partVersion', 'finder', 'descWrong', 'descRight', 'materialNo', 'huNo',
+  'qty', 'unit', 'nokSituation', 'repeat7', 'partVersion', 'finder', 'wrongKind', 'descWrong', 'descRight', 'materialNo', 'huNo',
   'supplier', 'productionSupervisor', 'apuManager', 'photoWrong', 'photoRight', 'photoException', 'notified', 'notifiedOther', 'risk', 'checked', 'wrong',
   'checkRunning', 'restoredAt', 's3Done', 'shifts', 'decision', 'decisionNote', 'pilots', 'decisionBy', 'decisionAt',
   'o1', 'o2', 'o3', 'o4', 'o5', 'rootO', 'n1', 'n2', 'n3', 'n4', 'n5', 'rootN', 'learned', 'std', 'stdRef',
@@ -228,7 +247,7 @@ const AK = A_PUB.concat(['canEdit', 'canDone', 'canProgress']);
  */
 const FP_FIELDS = {
   popis: ['safety', 'what', 'whatOther', 'how', 'howOther', 'when', 'zone', 'qty', 'unit', 'nokSituation', 'repeat7',
-    'partVersion', 'finder', 'descWrong', 'descRight', 'notified', 'notifiedOther', 'productionSupervisor'],
+    'partVersion', 'finder', 'descWrong', 'descRight', 'notified', 'notifiedOther', 'productionSupervisor', 'wrongKind'],
   opatreni: ['risk', 'checked', 'wrong', 'restoredAt'], // + the ③ actions (fpQ_)
   smeny: ['shifts'],
   pricina: ['o1', 'o2', 'o3', 'o4', 'o5', 'rootO', 'n1', 'n2', 'n3', 'n4', 'n5', 'rootN', 'learned', 'std', 'stdRef'],
@@ -236,7 +255,7 @@ const FP_FIELDS = {
 };
 
 /** Change this text whenever you deploy a new version: open pages then offer "Obnovit stránku". */
-const APP_BUILD = '2026-11-30-names-on-load';
+const APP_BUILD = '2026-12-03-notifikace-roles';
 
 const PERF = {
   FULL_READ_CELLS: 15000, // a tab up to this size is read in one call; a bigger one by ID column + matching rows
@@ -264,7 +283,8 @@ let WROTE_ = false;  // something was written → SpreadsheetApp.flush() before 
 let BUMP_ = false;   // QRAP data changed → new data version, open pages reload
 let DEFER_MAIL_ = false; // Web calls request immediate background reconciliation after saving.
 let MAIL_KEYS_ = [];     // QRAP reconciliation keys returned to the page as mailKeys.
-let ME_AT_ = 0;           // when me_() last read the tab Lidé (lock_ re-reads it only if that was not just now)
+let ME_AT_ = 0;           // when me_() last read the tab Admini (lock_ re-reads it only if that was not just now)
+let ME_FRESH_ = false;    // me_() read tab Admini itself (a save), not the settings copy (a page load, a check)
 
 /** A problem the user can fix (wrong input, wrong state). Its message is shown to the user as it is. */
 class UserError extends Error {}
@@ -288,15 +308,17 @@ function doGet(e) {
   // "<" is escaped, so nothing in the data can close the <script> tag it is printed into.
   page.boot = JSON.stringify(boot).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   return page.evaluate()
-    .setTitle(boot.cfg ? String(boot.cfg.NAZEV) : 'eQRAP')
+    .setTitle(boot.cfg ? String(boot.cfg.NAZEV) : APP_NAME)
     .addMetaTag('viewport', 'width=device-width, initial-scale=1')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL); // no framing by other sites
 }
 
 function startData_(params) {
+  if (!cfg_().moved) movePeopleToNotif_(); // once, the first page load after the update
   const me = me_(); // refuses visitors without a company account before anything is read
   const ver = dataVersion_(); // read before the data: a change saved meanwhile is picked up by the next refresh
-  const c = cfg_();
+  let c = cfg_();
+  if (!IN_LOCK_ && missingNames_(c)) { rememberHrNames_(); c = cfg_(); } // a name never looked up yet (just added, first load after a deploy)
   const view = String(params.view || '');
   return Object.assign(boardFor_(false, ver, me), {
     me: me,
@@ -307,6 +329,7 @@ function startData_(params) {
     cfg: publicSettings_(c.settings),
     lists: c.lists,
     people: activePeople_(c),
+    roster: roster_(c),
     meta: { checklist: CHECK_LABELS, can: CAN_KEYS },
     params: { id: String(params.id || '').trim().slice(0, 40), view: ['new', 'help', 'dash'].indexOf(view) >= 0 ? view : '' }
   });
@@ -445,7 +468,7 @@ function refresh_(all, known, configVersion) {
   const me = me_(), c = cfg_(), ver = dataVersion_();
   const reply = {ver:viewerVersion_(ver,me), build:APP_BUILD, me:me, configVersion:c.revision};
   if (!configVersion || configVersion !== c.revision) {
-    Object.assign(reply, {cfg:publicSettings_(c.settings), lists:c.lists, people:activePeople_(c)});
+    Object.assign(reply, {cfg:publicSettings_(c.settings), lists:c.lists, people:activePeople_(c), roster:roster_(c)});
   }
   if (!CacheService.getScriptCache().get('alerts:recent-sweep')) {
     if (configVersion === undefined) sweepMail_(); // clients opened before this release
@@ -739,8 +762,8 @@ function save_(id, part, f) {
       const changed = popisFrom_(f, q);
       applyProductionSelection_(changed, f.productionSupervisor, q);
       if (q.safety === 'ANO' && changed.safety !== 'ANO') {
-        need_(me.manager, 'Označení SAFETY může odebrat jen manažer nebo admin.');
-        log_(id, '① Odebráno označení SAFETY');
+        need_(me.manager, 'Označení BEZPEČNOST může odebrat jen manažer nebo admin.');
+        log_(id, '① Odebráno označení BEZPEČNOST');
       }
       if (changed.when !== q.when) {
         need_(!shortagesFor_(id).some(row => row.when.slice(0,16) < changed.when.slice(0,16)), 'Kdy nemůže být po zaznamenané nedodávce.');
@@ -777,7 +800,7 @@ function save_(id, part, f) {
       const d = oneOf_(f.decision, Object.keys(DECISIONS), 'Vyberte rozhodnutí.');
       const note = txt_(f.decisionNote);
       if (d === 'VYŘEŠENO') {
-        need_(q.safety !== 'ANO', 'Bezpečnostní problém (SAFETY = ANO) nelze uzavřít bez 5 Proč.');
+        need_(q.safety !== 'ANO', 'Bezpečnostní problém (BEZPEČNOST = ANO) nelze uzavřít bez 5 Proč.');
         need_(note, 'Napište komentář – proč je problém vyřešen.');
       }
       if (d === 'ESKALACE') need_(note, 'Napište komentář – proč eskalujete.');
@@ -847,8 +870,7 @@ function fp_(vals) {
 
 /** Who saved the QRAP last and when – told to the person whose save was refused. */
 function conflictOf_(q) {
-  const p = cfg_().people.filter(x => x.email === q.updatedBy)[0];
-  return { by: p ? p.name : String(q.updatedBy || 'někdo jiný'), at: q.updated || '' };
+  return { by: q.updatedBy ? nameOf_(String(q.updatedBy)) : 'někdo jiný', at: q.updated || '' };
 }
 
 /**
@@ -1249,22 +1271,26 @@ function viewAs_(role) {
 }
 
 // ---- Správa (ADMIN only): people, lists and settings from the web page instead of the Sheet
+const LIST_TITLES = { alert: 'Kdo by měl být upozorněn?', wrongKinds: 'Co je špatně? – výběr' };
 
 function adminData_() {
   need_(me_(true).admin, 'Správa je jen pro admina.');
   clearCache_();
+  if (!cfg_().moved) movePeopleToNotif_();
   const c = cfg_();
+  if (missingNames_(c)) rememberHrNames_(true);
   return {
     people: c.people.map(p => ({ version:digest_(p), row: p.row, name: p.name, email: p.email, role: p.role, area: p.area, active: p.active, mail: p.mail !== false })),
-    lists: LISTS.map(l => ({ key: l[0], title: l[0] === 'alert' ? 'Kdo by měl být upozorněn?' : l[1], values: c.lists[l[0]], version:digest_(c.lists[l[0]]) })),
+    lists: LISTS.map(l => ({ key: l[0], title: LIST_TITLES[l[0]] || l[1], values: c.lists[l[0]], version:digest_(c.lists[l[0]]) })),
     settings: SETTINGS.map(x => ({ key: x[0], value: c.settings[x[0]], help: x[2] })),
-    roles: ROLES,
+    roles: ADMIN_ROLES,
     notif: notifAdmin_(c), // NOTIF: Správa → Notifikace
-    boot: { configVersion:c.revision, people: activePeople_(c), lists: c.lists, cfg: publicSettings_(c.settings) }
+    boot: { configVersion:c.revision, people: activePeople_(c), roster: roster_(c), lists: c.lists, cfg: publicSettings_(c.settings) }
   };
 }
 
-/** Add a person (no row) or change one (row = row number in Lidé). People are never deleted – set active false. */
+/** Add a person (no row) or change one (row = row number in Admini). People are never deleted – set active false.
+ *  Role here is only ADMIN or MONITOR; the other roles are the people of Správa → Notifikace. */
 function savePerson_(p) {
   p = obj_(p);
   const me = me_();
@@ -1273,7 +1299,7 @@ function savePerson_(p) {
     requireRight_(me_().admin);
     clearCache_();
     const people = cfg_().people;
-    const v = [noComma_(txt_(p.name, 100)), txt_(p.email, 100).toLowerCase(), p.role ? oneOf_(p.role, ROLES, 'Neplatná role.') : '',
+    const v = [noComma_(txt_(p.name, 100)), txt_(p.email, 100).toLowerCase(), p.role ? oneOf_(p.role, ADMIN_ROLES, 'Neplatná role.') : '',
       txt_(p.area, 100), p.active === false ? 'NE' : 'ANO', p.mail === false ? 'NE' : 'ANO'];
     need_(typeof p.active === 'boolean' && typeof p.mail === 'boolean', 'Zkontrolujte volbu Aktivní a nastavení upozornění.');
     need_(v[0], 'Vyplňte jméno.');
@@ -1291,11 +1317,11 @@ function savePerson_(p) {
         'Seznam lidí se mezitím změnil. Obnovte stránku a upravte osobu znovu.');
     }
     const sh = sheet_(TAB.people);
-    // Upgraded workbooks may still reject a newly added role under their old dropdown rule.
-    if (['MONITOR','TEAM LEADER','SUPERVIZOR'].includes(v[2])) {
+    // Upgraded workbooks may still reject a role under their old dropdown rule.
+    if (v[2]) {
       const target = row || sh.getLastRow()+1;
       if (target > sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(),1);
-      sh.getRange(target,3).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(ROLES,true).setAllowInvalid(false).build());
+      sh.getRange(target,3).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(ADMIN_ROLES,true).setAllowInvalid(false).build());
     }
     const mc = mailColOf_(sh); // the "E-maily" column (added when missing)
     // Role, Aktivní and E-maily have a dropdown check in the Sheet: written plain; text columns as text.
@@ -1310,7 +1336,7 @@ function savePerson_(p) {
       sh.appendRow(line);
     }
     WROTE_ = true;
-    log_('SPRÁVA', 'Lidé: ' + v[0] + ' <' + v[1] + '> ' + (v[2] || 'uživatel') + (v[4] === 'NE' ? ' (neaktivní)' : '') +
+    log_('SPRÁVA', 'Admini: ' + v[0] + ' <' + v[1] + '> ' + (v[2] || 'bez role') + (v[4] === 'NE' ? ' (neaktivní)' : '') +
       (v[5] === 'NE' ? ' (bez e-mailů)' : ''));
   });
   return adminData_(); // AUDIT-H3: outside the lock
@@ -1326,8 +1352,10 @@ function saveList_(key, values, version) {
   need_(raw.length <= LIMIT.ITEMS, 'Seznam je příliš dlouhý (max ' + LIMIT.ITEMS + ' položek).');
   const vals = raw.map(v => noComma_(txt_(v, 100))).filter((v, i, a) => v && a.indexOf(v) === i);
   need_(vals.length, 'Seznam nesmí být prázdný.');
-  if (key === 'alert') need_(vals.includes(LOGISTICS_ROLE) && vals.includes(PRODUCTION_ROLE) && !vals.some(v => plain_(v) === 'SUPERVIZOR'),
-    'V seznamu ponechte obě role: Supervizor logistiky a Supervizor výroby.');
+  if (key === 'alert') {
+    vals.splice(0, vals.length, ...new Set(vals.map(alertRole_))); // one spelling per role
+    need_(FIXED_ROLES.every(r => vals.includes(r)), 'V seznamu ponechte role: ' + FIXED_ROLES.join(', ') + '.');
+  }
   if (key === 'alert') need_(vals.every(v => !(v in Object.prototype)), 'Zvolte jiný název role.');
   lock_(() => {
     requireRight_(me_().admin);
@@ -1404,13 +1432,37 @@ function publicSettings_(settings) {
   return o;
 }
 
-/** Active people as the page needs them: name and e-mail (roles stay on the server). */
+/** People the page knows by name (history, signatures): tab Admini + everybody in a role of Správa → Notifikace.
+ *  Name and e-mail only – the roles stay on the server. */
 function activePeople_(c) {
-  const active = c.people.filter(p => p.active && p.email);
-  // a supervisor whose full name is not known yet (cold cache, first load after a deploy): fetch it now – never in a save
-  if (!IN_LOCK_ && active.some(p => p.role === 'SUPERVIZOR' && !hrName_(p.email))) rememberHrNames_();
-  return active.map(p => Object.assign({ name: p.name, email: p.email },
-    p.role === 'SUPERVIZOR' ? { sup: 1, name: personLabel_(p) } : {})); // the full name from HR ("Supervizor logistiky: …")
+  const out = new Map(), inactive = new Set(c.people.filter(p => !p.active).map(p => p.email));
+  c.people.forEach(p => { if (p.active && p.email) out.set(p.email, { name: nameOf_(p.email, c), email: p.email }); });
+  Object.keys(c.notif.roles).forEach(role => c.notif.roles[role].forEach(email => {
+    if (!out.has(email) && !inactive.has(email)) out.set(email, { name: nameOf_(email, c), email: email });
+  }));
+  return [...out.values()];
+}
+
+/** Who gets the alerts of each role, by name – the page shows it under "Kdo by měl být upozorněn?" (new QRAP) and in
+ *  "Další krok". The list "Po vytvoření QRAP" is not shown on purpose. apu = the APU Manager (Supervizor výroby). */
+function roster_(c) {
+  const off = disabledRecipients_(), roles = {};
+  (c.lists.alert || []).forEach(role => {
+    const names = roleEmails_(role, c).map(email => nameOf_(email, c));
+    if (names.length) roles[role] = names;
+  });
+  const spu = c.notif.spuSupervisor;
+  return { roles: roles, apu: spu && !off.has(spu) ? nameOf_(spu, c) : '' };
+}
+
+/** The people of one role in Správa → Notifikace who can get alerts (not switched off in Admini). Until the move of tab
+ *  Lidé (movePeopleToNotif_) the matching old role counts too: SUPERVIZOR = Supervizor logistiky and so on. */
+function roleEmails_(role, c) {
+  c = c || cfg_();
+  const off = disabledRecipients_(), out = (c.notif.roles[role] || []).slice();
+  const old = (ROLE_RIGHTS.find(r => r[0] === role) || [])[1];
+  if (old) c.people.forEach(p => { if (p.active && p.email && p.role === old && !out.includes(p.email)) out.push(p.email); });
+  return out.filter(email => !off.has(email));
 }
 
 function clearDecision_(q) {
@@ -1515,12 +1567,17 @@ function me_(fresh) {
   // No e-mail = not signed in with a company account (or the app was opened to "Anyone"): refuse.
   if (!email) throw new AccountAccessError('Přihlaste se firemním účtem Google a otevřete aplikaci znovu.');
   if (!EMAIL_RE.test(email) || !sameDomain_(email)) throw new AccountAccessError('Použijte účet ve firemní doméně aplikace.');
-  const people = readPeople_(); // cached once per execution; rights never come from the shared settings cache
+  // SPEED: a page load, a refresh or a check uses the settings copy (cfg_, cleared by every change in Správa and by a
+  // hand edit of the Sheet), so it reads no sheet at all. A save reads tab Admini itself (fresh), so a suspension or a
+  // removed admin counts at once; the roles of Správa → Notifikace come from the copy that Správa clears on saving.
+  const c = cfg_();
+  const people = fresh ? readPeople_() : c.people;
   ME_AT_ = Date.now();
+  ME_FRESH_ = !!fresh;
   const matches = people.filter(x => x.email === email);
   if (matches.length > 1 || matches.some(x => !x.active)) throw new AccountAccessError('Přístup účtu je pozastaven. Obraťte se na správce aplikace.');
   const p = matches[0];
-  let role = p ? p.role : '';
+  let role = roleFor_(email, p, c);
   // Only explicit active roles grant privileges; recovery belongs to the trusted Sheet maintainers.
   const realAdmin = role === 'ADMIN';
   let viewAs = '';
@@ -1528,7 +1585,7 @@ function me_(fresh) {
     viewAs = String(PropertiesService.getScriptProperties().getProperty('VIEW_AS:' + email) || '');
     if (viewAs) role = ROLES.includes(viewAs) ? viewAs : '';
   }
-  ME_ = person_(email, p ? p.name : email.split('@')[0], role, p ? p.area : '');
+  ME_ = person_(email, signName_(email, p), role, p ? p.area : '');
   ME_.canViewAs = realAdmin;
   ME_.viewAs = viewAs;
   return ME_;
@@ -1537,6 +1594,27 @@ function me_(fresh) {
 /** The account the script runs as: through the web app the person who deployed it, from the menu the clicker. */
 function runAsEmail_() {
   return String(Session.getEffectiveUser().getEmail() || '').toLowerCase();
+}
+
+/** The rights of an account: ADMIN or MONITOR from tab Admini; else the highest role it has in Správa → Notifikace
+ *  (Manažer logistiky → MANAŽER, Supervizor logistiky → SUPERVIZOR, Team Leader → TEAM LEADER). An old role still in
+ *  Admini (before the move of tab Lidé) counts as well, so nobody loses rights during the update. */
+function roleFor_(email, person, c) {
+  const own = person ? person.role : '';
+  if (ADMIN_ROLES.includes(own)) return own;
+  const rank = ['', 'TEAM LEADER', 'SUPERVIZOR', 'MANAŽER'];
+  let best = rank.includes(own) ? own : '';
+  ROLE_RIGHTS.forEach(([role, right]) => {
+    if (rank.indexOf(right) > rank.indexOf(best) && (c.notif.roles[role] || []).includes(email)) best = right;
+  });
+  return best;
+}
+/** The name a signature gets (④ podepsal, uzavření, ověření, hodnocení): the full name from HR when it is known,
+ *  else the name in Admini, else the part of the e-mail before @. Never reads the HR file. */
+function signName_(email, person) {
+  const kept = keptNames_()[email];
+  if (kept) return kept;
+  return person && person.name && !isRoleWord_(person.name) ? person.name : email.split('@')[0];
 }
 
 function requireWriter_(fresh) {
@@ -1712,7 +1790,7 @@ function allBoardPage_(input) {
   const zone = txt_(f.zone,100), query = plain_(txt_(f.query,200));
   const data = listCached_(true,ver);
   const index = Object.fromEntries(QK.map((key,i) => [key,i]));
-  const searchable = ['id','what','whatOther','how','howOther','descWrong','descRight','zone','location','partVersion','materialNo','huNo','supplier','finder'].map(key => index[key]);
+  const searchable = ['id','what','whatOther','how','howOther','wrongKind','descWrong','descRight','zone','location','partVersion','materialNo','huNo','supplier','finder'].map(key => index[key]);
   const since = days ? Date.now() - days*86400000 : 0;
   const ordered = data.qraps.r.filter(row => row[index.status] !== 'ZRUŠENO' && (!zone || row[index.zone] === zone) &&
     (!days || Date.parse(row[index.when] || row[index.created]) >= since) &&
@@ -1740,7 +1818,8 @@ function groupBy_(rows) {
 // =====================================================================================
 
 function sheet_(name) {
-  const sh = (SS_ || (SS_ = SpreadsheetApp.getActiveSpreadsheet())).getSheetByName(name);
+  const ss = SS_ || (SS_ = SpreadsheetApp.getActiveSpreadsheet());
+  const sh = ss.getSheetByName(name) || (name === TAB.people ? ss.getSheetByName(OLD_PEOPLE_TAB) : null);
   need_(sh, 'V tabulce chybí list „' + name + '“. Spusťte v tabulce menu eQRAP → Nastavit tabulku.');
   return sh;
 }
@@ -1789,7 +1868,7 @@ function setHead_(t, head) {
   t.last = Math.max.apply(null, cols);
 }
 
-const QRAP_EXTENSIONS = ['revision', 'partVersion', 'productionSupervisor', 'apuManager', 'alertTestMode', 'alertTestRecipient'];
+const QRAP_EXTENSIONS = ['revision', 'partVersion', 'productionSupervisor', 'apuManager', 'alertTestMode', 'alertTestRecipient', 'wrongKind'];
 function ensureQrapColumns_() {
   const t = head_(memo_(TAB.qraps));
   const missing = QRAP_EXTENSIONS.filter(key => t.idx[key] < 0);
@@ -2031,6 +2110,9 @@ function who_() { return me_().email; }
  * safely try again (it does so once by itself, it recognises the word "zaneprázdněná").
  */
 function lock_(fn) {
+  // SPEED: the rights are read fresh BEFORE waiting for the lock (a page load used the settings copy), so the lock is
+  // not held for that read; inside the lock they are read again only if the wait took longer than 3 s.
+  if (!ME_ || !ME_FRESH_) requireWriter_(true);
   const lock = LockService.getScriptLock();
   need_(lock.tryLock(20000), 'Aplikace je právě zaneprázdněná. Zkuste to prosím za chvíli znovu.');
   MEMO_ = {};
@@ -2044,7 +2126,7 @@ function lock_(fn) {
   let flushErr = null;
   try {
     // roles may have changed while this operation waited for the lock – re-read unless they were read just now
-    requireWriter_(!ME_ || Date.now() - ME_AT_ > 3000);
+    requireWriter_(!ME_ || !ME_FRESH_ || Date.now() - ME_AT_ > 3000);
     result = fn();
     flushLog_();
     // The business record remains the recovery source if a local journal write fails.
@@ -2146,7 +2228,8 @@ function cfg_() {
     CFG_ = hit === 'chunked' ? cacheGetBig_(CFG_KEY + ':large') : JSON.parse(hit);
     if (CFG_) return CFG_;
   }
-  CFG_ = { revision: Utilities.getUuid(), settings: readSettings_(), lists: readLists_(), people: readPeople_(), notif: readNotif_() }; // NOTIF: + notif
+  CFG_ = { revision: Utilities.getUuid(), settings: readSettings_(), lists: readLists_(), people: readPeople_(), notif: readNotif_(),
+    moved: !!PropertiesService.getScriptProperties().getProperty(PEOPLE_MOVED) }; // NOTIF: + notif
   try { cache.put(CFG_KEY, JSON.stringify(CFG_), 1800); } catch (e) {
     cachePutBig_(CFG_KEY + ':large', CFG_, 1800);
     cache.put(CFG_KEY, 'chunked', 1800);
@@ -2175,8 +2258,12 @@ function readLists_() {
     out[l[0]] = i < 0 ? l[2] : values.slice(1).map(r => noComma_(String(r[i]).trim())).filter(String);
   });
   out.alert = [...new Set(out.alert.map(alertRole_))];
-  if (!out.alert.includes(LOGISTICS_ROLE)) out.alert.push(LOGISTICS_ROLE);
-  if (!out.alert.includes(PRODUCTION_ROLE)) out.alert.splice(out.alert.indexOf(LOGISTICS_ROLE) + 1, 0, PRODUCTION_ROLE);
+  // the fixed roles are always there – a missing one right after the fixed role before it (the admin's order stays)
+  FIXED_ROLES.forEach((role, i) => {
+    if (out.alert.includes(role)) return;
+    const before = FIXED_ROLES.slice(0, i).reverse().find(r => out.alert.includes(r));
+    out.alert.splice(before ? out.alert.indexOf(before) + 1 : 0, 0, role);
+  });
   return out;
 }
 
@@ -2196,12 +2283,12 @@ function readPeople_() {
     .filter(p => p.name || p.email);
 }
 
-/** The column number (1-based) of "E-maily" in the header row of Lidé, 0 when there is none ("Emaily" works too). */
+/** The column number (1-based) of "E-maily" in the header row of Admini, 0 when there is none ("Emaily" works too). */
 function mailCol_(head) {
   return (head || []).map(h => plain_(h).replace(/[^A-Z]/g, '')).indexOf('EMAILY') + 1;
 }
 
-/** The "E-maily" column of the tab Lidé – created as column F (or the first free column) when it is missing. */
+/** The "E-maily" column of the tab Admini – created as column F (or the first free column) when it is missing. */
 function mailColOf_(sh) {
   const last = Math.max(sh.getLastColumn(), 5);
   const head = sh.getRange(1, 1, 1, last).getValues()[0];
@@ -2388,6 +2475,7 @@ function popisFrom_(f, cur) {
     nokSituation: f.qtyNA === 'ANO' || f.qtyNA === true ? 'ANO' : '',
     qty: num_(f.qty, 'Kolik špatných/nedokončených dílů'), unit: pick_(f.unit, L.units, cur.unit, 'Jednotka'),
     repeat7: yn_(f.repeat7), finder: finderName_(f.finder, cur.finder),
+    wrongKind: pick_(f.wrongKind, L.wrongKinds || [], cur.wrongKind, 'Co je špatně?'),
     descWrong: txt_(f.descWrong, 1000), descRight: txt_(f.descRight, 1000),
     partVersion: txt_(f.partVersion, 100),
     notified: pickMany_(alertRoles_(f.notified), L.alert, cur.notified, '② Kdo by měl být upozorněn?'), notifiedOther: ''
@@ -2398,7 +2486,7 @@ function popisFrom_(f, cur) {
   if (!list_(q.notified).some(isOther_)) q.notifiedOther = '';
   else q.notifiedOther = pilotsCell_(pilotsFrom_(f.notifiedOther));
   const miss = [];
-  if (!q.safety) miss.push('SAFETY');
+  if (!q.safety) miss.push('Bezpečnost');
   if (!q.what) miss.push('CO je za problém?'); else if (isOther_(q.what) && !q.whatOther) miss.push('CO – jiné');
   if (!q.how) miss.push('JAK byl objeven?'); else if (isOther_(q.how) && !q.howOther) miss.push('JAK – jiné');
   if (!q.when) miss.push('KDY?');
@@ -2406,7 +2494,9 @@ function popisFrom_(f, cur) {
   if (q.qty === '' && !q.nokSituation) miss.push('Kolik špatných/nedokončených dílů? (nebo N/A)');
   if (!q.repeat7) miss.push('Stejný problém v posledních 7 dnech?');
   if (!q.finder) miss.push('JMÉNO (kdo vyplňuje formulář)');
-  if (!q.descWrong) miss.push('Co je špatně?');
+  // Co je špatně? = a choice from the list; the text is optional, except for "Jiné" (older pages send only the text)
+  if (!q.wrongKind && !q.descWrong) miss.push('Co je špatně?');
+  else if (isOther_(q.wrongKind) && !q.descWrong) miss.push('Co je špatně – popis (Jiné)');
   if (!q.notified) miss.push('② Kdo by měl být upozorněn?');
   else if (list_(q.notified).some(isOther_) && !q.notifiedOther) miss.push('② Jiné – kdo');
   need_(!miss.length, 'Vyplňte prosím: ' + miss.join(', ') + '.');
@@ -2418,8 +2508,11 @@ function popisFrom_(f, cur) {
 /** CO je za problém (the "jiné" text when chosen). */
 function what_(q) { return isOther_(q.what) && q.whatOther ? q.whatOther : q.what; }
 
-/** A short title for lists, e-mails and the history: CO + the description of the wrong part. */
-function title_(q) { return what_(q) + (q.descWrong ? ' – ' + q.descWrong : ''); }
+/** Co je špatně: the choice (not "Jiné") and the text – "Dopravce nepřijel včas: kamion 2 h po termínu". */
+function wrongText_(q) { return [isOther_(q.wrongKind) ? '' : q.wrongKind, q.descWrong].filter(Boolean).join(': '); }
+
+/** A short title for lists, e-mails and the history: CO + what is wrong. */
+function title_(q) { const w = wrongText_(q); return what_(q) + (w ? ' – ' + w : ''); }
 
 /** ③ answers from the form (the actions are checked by iaFields_). Only the risk answer is required. */
 function opatreniFrom_(f, when) {
@@ -2736,40 +2829,92 @@ const HR_CACHE_S = 21600, HR_TRUST_MS = 600000;
 let ORG_AT_ = 0, OSC_AT_ = 0;
 const HR_VERIFIED_ = new Map();
 let HR_NAMES_ = null;
-const HR_NAMES_PROP = 'HR_JMENA'; // e-mail → full name of the supervisors and managers (Script Properties, see rememberHrNames_)
+let HR_KEPT_ = null;
+const HR_NAMES_PROP = 'HR_JMENA'; // e-mail → full name of the people in Admini and in the roles (Script Properties, see rememberHrNames_)
+/** The full names kept by rememberHrNames_ ("" = looked up, not in HR). A long list is kept in parts (a Script Property
+ *  holds 9 kB): HR_JMENA = "#3" → HR_JMENA:1 … HR_JMENA:3. */
+function keptNames_() {
+  if (HR_KEPT_) return HR_KEPT_;
+  const props = PropertiesService.getScriptProperties();
+  let json = props.getProperty(HR_NAMES_PROP) || '{}';
+  if (/^#\d+$/.test(json)) {
+    const n = Number(json.slice(1)), all = props.getProperties();
+    json = '';
+    for (let i = 1; i <= n; i++) json += all[HR_NAMES_PROP + ':' + i] || '';
+  }
+  try { HR_KEPT_ = JSON.parse(json || '{}'); } catch (e) { HR_KEPT_ = {}; }
+  return HR_KEPT_;
+}
 /** A person's full name as in the HR org chart ("Jan NOVÁK"), by e-mail. Never opens the HR file (it runs inside saves,
- *  checks and page loads): the directory in memory or in the cache, else the names kept by rememberHrNames_. */
+ *  checks and page loads). SPEED: the names kept by rememberHrNames_ first (one small property); only an e-mail never
+ *  looked up is searched in the HR directory in memory or in the cache. */
 function hrName_(email) {
+  email = String(email || '').trim().toLowerCase();
+  const kept = keptNames_();
+  if (Object.prototype.hasOwnProperty.call(kept, email)) return kept[email];
   if (!HR_NAMES_) {
     const list = HR_INDEX_ || ((cacheGetBig_(NOTIF.ORG_KEY) || {}).list);
-    if (list) HR_NAMES_ = new Map(list.map(p => [p.e, p.n]));
-    else {
-      let kept = {};
-      try { kept = JSON.parse(PropertiesService.getScriptProperties().getProperty(HR_NAMES_PROP) || '{}'); } catch (e) { kept = {}; }
-      HR_NAMES_ = new Map(Object.entries(kept));
-    }
+    HR_NAMES_ = new Map(list ? list.map(p => [p.e, p.n]) : []);
   }
-  return HR_NAMES_.get(String(email || '').trim().toLowerCase()) || '';
+  return HR_NAMES_.get(email) || '';
 }
-/** The name shown for a person on turn: HR full name, else the name in Lidé – unless that is only a role word
- *  ("Supervizor"), then the e-mail. */
-function personLabel_(p) {
-  const hr = hrName_(p.email);
+/** A name that is only a role word ("Supervizor", "Manažer") – not shown as a person's name. */
+function isRoleWord_(name) {
+  return ROLES.concat(FIXED_ROLES, ['MANAGER', 'SUPERVISOR', 'SPRÁVCE', 'PLANNING']).map(plain_).includes(plain_(name));
+}
+/** The name shown for a person: the full name from HR, else the name in Admini (unless it is only a role word),
+ *  else the e-mail. */
+function nameOf_(email, c) {
+  const hr = hrName_(email);
   if (hr) return hr;
-  return p.name && !ROLES.concat(['SUPERVIZOR LOGISTIKY', 'MANAGER', 'SUPERVISOR']).map(plain_).includes(plain_(p.name)) ? p.name : p.email;
+  const p = (c || cfg_()).people.find(x => x.email === email);
+  return p && p.name && !isRoleWord_(p.name) ? p.name : email;
 }
-/** Outside any lock (the background check): loads the HR directory if the cache lost it, and keeps the full names of
- *  the supervisors and managers in Script Properties, so page loads and checks always have them. Never fails a check. */
-function rememberHrNames_() {
+/** The e-mails whose full names the page and the alerts show: tab Admini, the roles of Správa → Notifikace, APU Manager. */
+function trackedEmails_(c) {
+  const out = new Set();
+  c.people.forEach(p => { if (p.active && EMAIL_RE.test(p.email)) out.add(p.email); });
+  Object.keys(c.notif.roles).forEach(role => c.notif.roles[role].forEach(email => out.add(email)));
+  if (c.notif.spuSupervisor) out.add(c.notif.spuSupervisor);
+  return [...out].filter(email => EMAIL_RE.test(email)).sort();
+}
+/** Somebody whose name was never looked up (just added to a role, first page load after a deploy). */
+function missingNames_(c) {
+  const kept = keptNames_();
+  return trackedEmails_(c).some(email => !Object.prototype.hasOwnProperty.call(kept, email)) &&
+    !CacheService.getScriptCache().get('hr-names:tried');
+}
+/** Outside any lock (the background check, Správa, a page load that misses a name): loads the HR directory if the cache
+ *  lost it and keeps the full names of the tracked people in Script Properties, so page loads, saves and checks always
+ *  have them. SPEED: at most once in 10 minutes (force: Správa just changed the people). Never fails a check. */
+function rememberHrNames_(force) {
+  const cache = CacheService.getScriptCache();
   try {
+    if (!force && cache.get('hr-names:fresh')) return;
+    cache.put('hr-names:tried', '1', 600); // a page load tries at most once in 10 minutes, also when HR is unreachable
     if (!sheetRef_(setting_('NOTIFIKACE_TABULKA'))) return;
     orgChart_();
     HR_NAMES_ = null;
+    HR_KEPT_ = {}; // look every name up in the directory just loaded
     const keep = {};
-    cfg_().people.filter(p => p.active && p.email && ['SUPERVIZOR', 'MANAŽER'].includes(p.role))
-      .forEach(p => { const n = hrName_(p.email); if (n) keep[p.email] = n; });
+    trackedEmails_(cfg_()).forEach(email => { keep[email] = hrName_(email); });
+    HR_KEPT_ = keep;
     const props = PropertiesService.getScriptProperties(), json = JSON.stringify(keep);
-    if (props.getProperty(HR_NAMES_PROP) !== json) props.setProperty(HR_NAMES_PROP, json);
+    const parts = json.length > 3000 ? json.match(/[\s\S]{1,3000}/g) : null;
+    const now = props.getProperty(HR_NAMES_PROP) || '';
+    const before = /^#\d+$/.test(now) ? Array.from({length: Number(now.slice(1))}, (_, i) => props.getProperty(HR_NAMES_PROP + ':' + (i + 1)) || '').join('') : now;
+    if (before !== json) {
+      if (!parts) props.setProperty(HR_NAMES_PROP, json);
+      else {
+        const o = {}; o[HR_NAMES_PROP] = '#' + parts.length;
+        parts.forEach((part, i) => { o[HR_NAMES_PROP + ':' + (i + 1)] = part; });
+        props.setProperties(o);
+      }
+      // new names: the settings copy gets a new version, so open pages take the names at their next refresh
+      CacheService.getScriptCache().removeAll(['cfg', CFG_KEY]);
+      CFG_ = null;
+    }
+    cache.put('hr-names:fresh', '1', 600);
   } catch (e) { console.warn('HR names: ' + e.message); }
 }
 
@@ -2918,7 +3063,7 @@ function pilotsFrom_(v) {
     const m = /<([^<>]+)>\s*$/.exec(x);
     const e = (m ? m[1] : x).trim().toLowerCase();
     const p = verifiedHrPerson_(e);
-    need_(p && p.o !== '' && !off.has(e), 'Osoba „' + x + '“ není dostupná v HR pro upozornění (chybí HR/OSČ nebo je vypnutá v Lidé).' + ' Vyberte osobu ze seznamu.');
+    need_(p && p.o !== '' && !off.has(e), 'Osoba „' + x + '“ není dostupná v HR pro upozornění (chybí HR/OSČ nebo je vypnutá v Admini).' + ' Vyberte osobu ze seznamu.');
     if (!out.some(y => y.email === p.e)) out.push({ name: p.n, email: p.e });
   });
   return out;
@@ -2994,6 +3139,7 @@ function saveNotif_(o) {
     CacheService.getScriptCache().remove('alerts:recent-sweep');
     clearCache_();
   });
+  rememberHrNames_(true); // the full names of the people just added (the box "Upozornění dostanou", Další krok)
   return adminData_(); // AUDIT-H3: outside the lock
 }
 
@@ -3006,6 +3152,7 @@ function notifAdmin_(c) {
     orphans: Object.keys(n.roles).filter(r => (c.lists.alert || []).indexOf(r) < 0 && n.roles[r].length) }; // AUDIT-M1
   const all = n.create.concat(...out.roles.map(r => r.emails), n.spuSupervisor ? [n.spuSupervisor] : []).filter((x, i, a) => a.indexOf(x) === i);
   out.off = all.filter(e => c.people.some(p => p.email === e && !wantsMail_(p)));
+  out.noSupervisor = !roleEmails_(LOGISTICS_ROLE, c).length; // nobody gets the ④ decision and the closure
   const props=PropertiesService.getScriptProperties();
   out.workerWarning=props.getProperty('ALERTS_TRIGGER')?'':'Automatika není zapnutá. V menu tabulky eQRAP spusťte „Zapnout / obnovit automatiku upozornění (5 minut)“. ';
   try{out.syncError=JSON.parse(props.getProperty('ALERTS_LAST_RUN')||'{}').error||'';}catch(e){out.syncError='Stav kontroly není dostupný.';}
@@ -3018,9 +3165,12 @@ function notifAdmin_(c) {
     let osc = oscMap_(t);
     if (all.some(e => !hasOsc_(osc, e)) && Date.now() - OSC_AT_ > 600000) osc = oscMap_(t, true); // just added in HR?
     out.noOsc = all.filter(e => !hasOsc_(osc, e));
-    rememberHrNames_();
-    out.onTurn = c.people.filter(p => p.active && p.email && ['SUPERVIZOR', 'MANAŽER'].includes(p.role))
-      .map(p => ({ role: p.role, email: p.email, name: hrName_(p.email), osc: hasOsc_(osc, p.email) }));
+    rememberHrNames_(true);
+    out.onTurn = [LOGISTICS_ROLE, MANAGER_ROLE].flatMap(role => roleEmails_(role, c)
+      .map(email => ({ role: role, email: email, name: hrName_(email), osc: hasOsc_(osc, email) })));
+    // the fields in Správa show names (the form still sends only the e-mails)
+    out.names = {};
+    all.concat(emailList_(n.testRecipient || '')).forEach(email => { const name = hrName_(email); if (name) out.names[email] = name; });
     out.ok = true;
     out.status += 'Zapisuje se do: ' + t.name + '.';
   } catch (e) {
@@ -3067,7 +3217,7 @@ function notifTarget_() {
     return { sh: sh, head: head };
   };
   NOTIF_T_ = { ss: ss, normal: tab(NOTIF.TABS.normal), safety: tab(NOTIF.TABS.safety),
-    name: ss.getName() + ' → ' + NOTIF.TABS.normal + ' (SAFETY: ' + NOTIF.TABS.safety + ')' };
+    name: ss.getName() + ' → ' + NOTIF.TABS.normal + ' (bezpečnost: ' + NOTIF.TABS.safety + ')' };
   return NOTIF_T_;
 }
 
@@ -3161,9 +3311,10 @@ function alertTouch_(q) { ALERT_DIRTY_[q.id] = true; }
 function alertPeople_(cell) { return pilotsOf_(cell).filter(p => EMAIL_RE.test(p.email)); }
 
 // ---- STEP CLOCKS: who is on turn and reminders. 24 working hours after a step began, the one on turn gets a PUSH
-// again; after 48 h the managers (role MANAŽER in Lidé); from 72 h on both, every 24 h, until the step is done.
-// Saturday and Sunday do not count. Steps with a clock: D = ④ decision (role SUPERVIZOR in Lidé), P = the pilots
-// (5 Proč with a root cause and at least one final action), C = the closure signature (role SUPERVIZOR).
+// again; after 48 h the managers (Manažer logistiky in Správa → Notifikace); from 72 h on both, every 24 h, until the
+// step is done. Saturday and Sunday do not count. Steps with a clock: D = ④ decision (Supervizor logistiky in
+// Správa → Notifikace), P = the pilots (5 Proč with a root cause and at least one final action), C = the closure
+// signature (Supervizor logistiky).
 const STEP_MS = 24 * 3600000;
 const STEP_TEXT = {
   D: {remind: 'připomínka: čeká na vaše rozhodnutí ④', late: 'zpožděno: chybí rozhodnutí ④ (Supervizor logistiky)'},
@@ -3208,10 +3359,10 @@ function stepStartGuess_(key, q, effs) {
   const guess = key === 'D' ? t(q.s3Done) : key === 'P' ? Math.max(t(q.decisionAt), t(effState_(effs).reopenAt)) : 0;
   return guess || t(q.updated) || Date.now();
 }
-/** Who is on turn – the same as "Další krok" on the page (Index.html, whoNow). */
+/** Who is on turn – the same as "Další krok" on the page (Index.html, whoNow). sups = e-mails of Supervizor logistiky. */
 function stepWho_(q, status, key, sups) {
   if (status === 'OPATŘENÍ') return '③ Okamžitá opatření – autor hlášení / Team Leader';
-  if (key === 'D') return 'Supervizor logistiky' + (sups.length ? ' – ' + sups.map(personLabel_).join(', ') : '');
+  if (key === 'D') return LOGISTICS_ROLE + (sups.length ? ' – ' + sups.map(email => nameOf_(email)).join(', ') : '');
   if (key === 'C') return 'Supervizor / Manažer logistiky – podpis uzavření';
   if (['ANALÝZA', 'AKCE', 'OVĚŘENÍ'].includes(status)) {
     const names = pilotsOf_(q.pilots).map(p => p.name || p.email);
@@ -3247,7 +3398,7 @@ function captureAlerts_(q, actions) {
   // Termín of the rows = the deadline of the step the QRAP waits for (③: KDY + lhůta, actions: the nearest plan)
   const stepDue = step.key ? new Date(addWorkMs_(stepAt, STEP_MS)).toISOString() : step.status === 'OPATŘENÍ' ? deadline_(q)
     : step.status === 'AKCE' ? defActions_(acts).filter(a => !a.done && a.due).map(a => a.due).sort()[0] || '' : '';
-  const sups = cfg_().people.filter(p => p.active && p.email && p.role === 'SUPERVIZOR');
+  const sups = roleEmails_(LOGISTICS_ROLE);
   const desired = {}, created = new Date(q.created).getTime() || now;
   const add = (emails, source, label, at, due) => emails.forEach(email => {
     email = String(email || '').trim().toLowerCase(); if (!EMAIL_RE.test(email)) return;
@@ -3276,8 +3427,8 @@ function captureAlerts_(q, actions) {
   if (step.key) {
     const n = Math.floor(workMs_(stepAt, now) / STEP_MS);
     const pilots = step.key === 'P' ? alertPeople_(q.pilots).map(p => p.email) : [];
-    const owners = pilots.length ? pilots : sups.map(p => p.email); // no pilot yet: the supervisors (they assign one)
-    const managers = cfg_().people.filter(p => p.active && p.email && p.role === 'MANAŽER').map(p => p.email);
+    const owners = pilots.length ? pilots : sups; // no pilot yet: the supervisors (they assign one)
+    const managers = roleEmails_(MANAGER_ROLE);
     const base = 'step:' + step.key + ':' + stepAt + ':';
     const r = n >= 3 ? n : n >= 1 ? 1 : 0;
     if (r) add(owners, base + 'r' + r, 'připomínka – ' + r * 24 + ' h', addWorkMs_(stepAt, r * STEP_MS), stepDue);
@@ -3298,7 +3449,7 @@ function captureAlerts_(q, actions) {
     const pilot = d.sources.indexOf('pilot') >= 0;
     const action = d.sources.some(s=>s.indexOf('action:')===0);
     const late = d.sources.some(s => /^step:\w:\d+:m/.test(s)), remind = d.sources.some(s => /^step:\w:\d+:r/.test(s));
-    const text = (meta.testMode === 'ONE' ? 'TEST – ' : '') + (q.safety==='ANO' ? 'SAFETY! ' : '') + q.id + ' – ' +
+    const text = (meta.testMode === 'ONE' ? 'TEST – ' : '') + (q.safety==='ANO' ? 'BEZPEČNOST! ' : '') + q.id + ' – ' +
       (late ? STEP_TEXT[step.key].late : remind ? STEP_TEXT[step.key].remind : pilot ? 'jste pilot QRAP' : action ? 'máte přiřazenou akci' : 'upozornění') +
       ': ' + short_(title_(q));
     let newest = 0; // Důvod odeslání = the newest reason ("nový QRAP", "připomínka – 24 h", "zpožděno 48 h", "pilot QRAP" …)
@@ -3365,7 +3516,8 @@ function alertCellEq_(a,b) { return a instanceof Date || b instanceof Date ? new
  * after every save, on every 5-minute check – and every save in the meantime had to wait for it.
  */
 function syncAlerts_(ids, quiet) {
-  if (!quiet || !CacheService.getScriptCache().get('alerts:recent-sweep')) rememberHrNames_(); // full names of who is on turn
+  if (!cfg_().moved) movePeopleToNotif_(); // once after the update (also when no page is opened)
+  if (!quiet || !CacheService.getScriptCache().get('alerts:recent-sweep')) rememberHrNames_(); // full names of who is on turn (at most every 10 min)
   const errors=[];let written=0, removed=0;
   let testSettings=null, states=[];
   const qmap={}, pending=new Set();
@@ -3719,14 +3871,14 @@ function menuOnly_() {
   try { active = String(Session.getActiveUser().getEmail() || '').toLowerCase(); } catch (e) { active = ''; }
   need_(active && active === runAsEmail_() && sameDomain_(active), 'Tuto funkci spusťte z menu eQRAP v tabulce.');
   const ss = SpreadsheetApp.getActiveSpreadsheet();
-  if (ss.getSheetByName(TAB.people)) {
+  if (ss.getSheetByName(TAB.people) || ss.getSheetByName(OLD_PEOPLE_TAB)) {
     const people = readPeople_();
     const self = people.filter(p => p.email === active);
     if (self.length === 1 && self[0].active && self[0].role === 'ADMIN') return;
     // Initial bootstrap or recovery in a personal Drive file is limited to its owner.
     need_(!people.some(p => p.active && p.role === 'ADMIN') && !self.some(p => !p.active), 'Údržbu tabulky může spustit pouze aktivní admin.');
     const owner = ss.getOwner();
-    need_(owner && owner.getEmail().toLowerCase() === active, 'Správce musí obnovit oprávnění v listu Lidé.');
+    need_(owner && owner.getEmail().toLowerCase() === active, 'Správce musí obnovit oprávnění v listu Admini.');
   }
 }
 
@@ -3753,12 +3905,12 @@ function onOpen() {
 function onEdit(e) {
   // A real edit event carries Range objects; a call from a browser (google.script.run) can only send plain JSON.
   if (!e || !e.range || typeof e.range.getSheet !== 'function') return;
-  if ([TAB.people, TAB.lists, TAB.settings, NOTIF.TAB].indexOf(e.range.getSheet().getName()) >= 0) clearCache_(); // AUDIT-H6
+  if ([TAB.people, OLD_PEOPLE_TAB, TAB.lists, TAB.settings, NOTIF.TAB].indexOf(e.range.getSheet().getName()) >= 0) clearCache_(); // AUDIT-H6
   if (e.range.getSheet().getName() === TAB.settings) CacheService.getScriptCache().remove('alerts:recent-sweep'); // e.g. a new app link
   bumpVersion_();
 }
 
-/** Menu: apply changes made by hand in Lidé / Seznamy / Nastavení right away. */
+/** Menu: apply changes made by hand in Admini / Notifikace / Seznamy / Nastavení right away. */
 function clearCache() {
   menuOnly_();
   clearCache_();
@@ -3767,13 +3919,81 @@ function clearCache() {
 }
 
 function clearCache_() {
-  CacheService.getScriptCache().removeAll(['cfg', 'cfg:v2', CFG_KEY, NOTIF.OSC_KEY, NOTIF.ORG_KEY]); // + OSC list, org chart
+  CacheService.getScriptCache().removeAll(['cfg', 'cfg:v2', 'cfg:test1', CFG_KEY, NOTIF.OSC_KEY, NOTIF.ORG_KEY]); // + OSC list, org chart
   CFG_ = null;
   NOTIF_T_ = null; // NOTIF
   NOTIF_SS_ = null;
   ME_ = null;
   MAILOK_ = null;
   ORG_FRESH_ = false; HR_INDEX_ = HR_SHEET_ = HR_BY_EMAIL_ = null; HR_VERIFIED_.clear();
+}
+
+// ---- The one-time move of the roles from tab Lidé to Správa → Notifikace (one place for people)
+const PEOPLE_MOVED = 'LIDE_PRESUNUTI'; // Script Property: when the roles were moved
+
+/** The Role rule of tab Admini: only ADMIN and MONITOR. */
+function adminRoleRule_() {
+  return SpreadsheetApp.newDataValidation().requireValueInList(ADMIN_ROLES, true).setAllowInvalid(false)
+    .setHelpText('ADMIN spravuje aplikaci (Správa). MONITOR jen čte (nástěnná tabule). Team Leader, Supervizor logistiky ' +
+      'a Manažer logistiky se nastavují ve Správě → Notifikace.').build();
+}
+
+/**
+ * Once, after the update: the people with role TEAM LEADER / SUPERVIZOR / MANAŽER in tab Lidé are added to the roles
+ * Team Leader / Supervizor logistiky / Manažer logistiky in Správa → Notifikace (whoever is there already stays), their
+ * role cells are emptied and the tab is renamed Admini (ADMIN, MONITOR, Aktivní and E-maily stay there). Until it has
+ * run, the old roles still count (roleFor_, roleEmails_), so nobody is without rights for a moment.
+ * Runs from the first page load, the 5-minute check, Správa or setup – under the app lock, never twice.
+ */
+function movePeopleToNotif_() {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty(PEOPLE_MOVED)) return false;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(3000)) return false; // a save is running: the next page load or check does it
+  const moved = [];
+  try {
+    if (props.getProperty(PEOPLE_MOVED)) return false;
+    const ss = SS_ || (SS_ = SpreadsheetApp.getActiveSpreadsheet());
+    const sh = ss.getSheetByName(TAB.people) || ss.getSheetByName(OLD_PEOPLE_TAB);
+    if (sh) {
+      const add = {};
+      readPeople_().forEach(p => {
+        const pair = ROLE_RIGHTS.find(r => r[1] === p.role);
+        if (!pair) return;
+        moved.push({row: p.row, email: p.email, role: pair[0]});
+        if (p.active && EMAIL_RE.test(p.email)) (add[pair[0]] = add[pair[0]] || []).push(p.email);
+      });
+      if (Object.keys(add).length) {
+        let nt = ss.getSheetByName(NOTIF.TAB);
+        if (!nt) { nt = ss.insertSheet(NOTIF.TAB); nt.getRange(1, 1, 1, 2).setValues([['Kategorie', 'E-maily']]); }
+        const rows = nt.getLastRow() ? nt.getRange(1, 1, nt.getLastRow(), 2).getValues() : [];
+        Object.keys(add).forEach(role => {
+          // the row of the role (also an older spelling such as "Kdo byl upozorněn: Supervizor"), else a new row
+          const i = rows.findIndex((r, n) => n > 0 && String(r[0]).trim().startsWith(NOTIF.ROLE) &&
+            alertRole_(String(r[0]).trim().slice(NOTIF.ROLE.length)) === role);
+          const emails = emailList_((i >= 0 ? [String(rows[i][1] || '')] : []).concat(add[role])).join(', ');
+          if (i >= 0) nt.getRange(i + 1, 2).setValue(emails);
+          else { rows.push([NOTIF.ROLE + role, emails]); nt.getRange(rows.length, 1, 1, 2).setValues([["'" + NOTIF.ROLE + role, emails]]); }
+        });
+      }
+      moved.forEach(p => sh.getRange(p.row, 3).setValue('')); // the role now lives in Notifikace
+      try { sh.getRange(2, 3, Math.max(sh.getMaxRows() - 1, 1), 1).setDataValidation(adminRoleRule_()); }
+      catch (e) { console.warn('Admini rule: ' + e.message); }
+      if (sh.getName() !== TAB.people && !ss.getSheetByName(TAB.people)) sh.setName(TAB.people);
+      let by = '';
+      try { by = String(Session.getActiveUser().getEmail() || ''); } catch (e) { by = ''; }
+      LOG_.push({ at: nowIso_(), by: by || 'eQRAP (automaticky)', qrapId: 'SPRÁVA', text: 'List Lidé → Admini. Role přesunuty do ' +
+        'Správa → Notifikace: ' + (moved.map(p => p.email + ' → ' + p.role).join(', ') || 'žádné') + '.' });
+      flushLog_();
+      SpreadsheetApp.flush();
+    }
+    props.setProperty(PEOPLE_MOVED, nowIso_());
+  } finally {
+    lock.releaseLock();
+  }
+  clearCache_(); // after the flush: nobody keeps a settings copy from before the move
+  bumpVersion_();
+  return true;
 }
 
 /** Creates (or repairs) all tabs. Safe to run again – it never deletes data. */
@@ -3789,7 +4009,8 @@ function setup() {
     }
   });
 
-  let people = ss.getSheetByName(TAB.people);
+  movePeopleToNotif_(); // an older tab Lidé: its roles go to Notifikace and it becomes Admini
+  let people = ss.getSheetByName(TAB.people) || ss.getSheetByName(OLD_PEOPLE_TAB);
   if (!people) {
     people = makeTab_(ss, TAB.people, ['Jméno', 'E-mail', 'Role', 'Oblast', 'Aktivní', PEOPLE_MAIL]);
     const rows = [['Správce aplikace', Session.getEffectiveUser().getEmail(), 'ADMIN', '', 'ANO']].concat(EXAMPLE_PEOPLE);
@@ -3801,10 +4022,8 @@ function setup() {
   people.getRange(2, mailColOf_(people), 500, 1).setDataValidation(SpreadsheetApp.newDataValidation()
     .requireValueInList(['ANO', 'NE'], true)
     .setHelpText('ANO nebo prázdné = může dostávat upozornění (Správa → Notifikace). NE = nedostane žádné, ani když je v seznamech.').build()); // NOTIF
-  // The Role dropdown always offers the current roles (older values still work, see roleOf_).
-  people.getRange(2, 3, 500, 1).setDataValidation(SpreadsheetApp.newDataValidation()
-    .requireValueInList(ROLES, true).setAllowInvalid(false)
-    .setHelpText('MONITOR jen čte. Uživatel upravuje vlastní hlášení a přidělenou práci. TEAM LEADER doplní opatření a ověření. SUPERVIZOR podepisuje. MANAŽER také ruší a odemyká. ADMIN spravuje aplikaci.').build()); // NOTIF
+  // The Role dropdown offers only ADMIN and MONITOR: the other roles are set in Správa → Notifikace.
+  people.getRange(2, 3, 500, 1).setDataValidation(adminRoleRule_());
 
   // Seznamy: a missing list gets its own column with the default values (existing columns stay as they are).
   const lists = ss.getSheetByName(TAB.lists) || ss.insertSheet(TAB.lists);
