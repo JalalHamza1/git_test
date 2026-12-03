@@ -114,6 +114,7 @@ const COLS = {
     ['n4', '⑤ Proč nezachyceno 4'], ['n5', '⑤ Proč nezachyceno 5'], ['rootN', '⑤ Kořenová příčina – nezachyceno (krok)'],
     ['learned', '⑤ Co jsme se naučili z QR?'], ['std', '⑤ Příležitost k aktualizaci STANDARDU?'], ['stdRef', '⑤ Který standard'],
     // ⑥ closure (actions: tab Akce part ⑥, 5-shift check: tab Ověření)
+    ['eff24By', '⑥ Efektivita 24 h – zkontroloval'], ['eff24At', '⑥ Efektivita 24 h – kdy'],
     ['closedBy', '⑥ Uzavření podepsal'], ['closedAt', 'Uzavřeno'],
     ['cancelReason', 'Zrušeno – důvod'], ['updated', 'Změněno'], ['updatedBy', 'Změnil'], ['revision', 'Verze změny']
   ],
@@ -136,7 +137,7 @@ const COLS = {
   'Operace': [['key', 'Klíč'], ['json', 'Data']],
   'Historie': [['at', 'Kdy'], ['by', 'Kdo'], ['qrapId', 'QRAP'], ['text', 'Co se stalo']]
 };
-const TIME_KEYS = ['created', 'when', 'restoredAt', 's3Done', 'decisionAt', 'closedAt', 'updated', 'done', 'at'];
+const TIME_KEYS = ['created', 'when', 'restoredAt', 's3Done', 'decisionAt', 'eff24At', 'closedAt', 'updated', 'done', 'at'];
 const NUMBER_KEYS = ['qty', 'checked', 'wrong', 'no', 'round', 'slot'];
 const DATE_KEYS = ['due', 'dueFirst', 'date'];
 
@@ -221,10 +222,11 @@ const EFF_RESULTS = ['EFEKTIVNÍ', 'NEOVĚŘENO', 'NEEFEKTIVNÍ'];
 const ROLES = ['MONITOR', 'TEAM LEADER', 'SUPERVIZOR', 'MANAŽER', 'ADMIN'];
 const ASSESS_VALUES = ['OK', 'NOK', 'N/A'];
 const FEEDBACK_TYPES = ['pochvala', 'silná stránka', 'ke zlepšení'];
-const PARTS = ['popis', 'opatreni', 'smeny', 'rozhodnuti', 'piloti', 'pricina', 'uzavreni'];
+const PARTS = ['popis', 'opatreni', 'smeny', 'rozhodnuti', 'piloti', 'pricina', 'efekt24', 'uzavreni'];
+const EFF24_MS = 24 * 3600e3; // "Efektivita zkontrolována za posledních 24 h" can be confirmed 24 h after the QRAP was made
 // Closure conditions – the page gets these labels once and one true/false per QRAP (field "ck").
-const CHECK_LABELS = ['QRAP je ve stavu Ověření 5 směn', 'kořenová příčina označena (⑤)', 'všechny konečné akce hotové',
-  'otázka na aktualizaci standardu zodpovězena', 'efektivní na 5 různých směnách', '„Co jsme se naučili z QR?“ vyplněno'];
+const CHECK_LABELS = ['QRAP čeká na uzavření (konečné akce hotové)', 'kořenová příčina označena (⑤)', 'všechny konečné akce hotové',
+  'otázka na aktualizaci standardu zodpovězena', 'efektivita zkontrolována za posledních 24 h', '„Co jsme se naučili z QR?“ vyplněno'];
 
 // What the page gets of each row – nothing more (no editor accounts, no internal columns).
 const Q_PUB = ['id', 'status', 'created', 'safety', 'what', 'whatOther', 'how', 'howOther', 'when', 'zone', 'location',
@@ -232,7 +234,7 @@ const Q_PUB = ['id', 'status', 'created', 'safety', 'what', 'whatOther', 'how', 
   'supplier', 'productionSupervisor', 'apuManager', 'photoWrong', 'photoRight', 'photoException', 'notified', 'notifiedOther', 'risk', 'checked', 'wrong',
   'checkRunning', 'restoredAt', 's3Done', 'shifts', 'decision', 'decisionNote', 'pilots', 'decisionBy', 'decisionAt',
   'o1', 'o2', 'o3', 'o4', 'o5', 'rootO', 'n1', 'n2', 'n3', 'n4', 'n5', 'rootN', 'learned', 'std', 'stdRef',
-  'closedBy', 'closedAt', 'cancelReason', 'updated', 'revision'];
+  'eff24By', 'eff24At', 'closedBy', 'closedAt', 'cancelReason', 'updated', 'revision'];
 const A_PUB = ['qrapId', 'no', 'part', 'kind', 'text', 'owner', 'ownerEmail', 'due', 'done', 'evidence', 'note'];
 const E_PUB = ['qrapId', 'round', 'slot', 'date', 'shift', 'result', 'by'];
 const S_PUB = ['qrapId', 'at', 'by', 'c1', 'c2', 'c3', 'c4', 'c5', 'ojtWith', 'feedback', 'feedbackType'];
@@ -256,7 +258,7 @@ const FP_FIELDS = {
 };
 
 /** Change this text whenever you deploy a new version: open pages then offer "Obnovit stránku". */
-const APP_BUILD = '2026-12-03-production-list';
+const APP_BUILD = '2026-12-03-close-24h';
 
 const PERF = {
   FULL_READ_CELLS: 15000, // a tab up to this size is read in one call; a bigger one by ID column + matching rows
@@ -746,7 +748,7 @@ function save_(id, part, f) {
     const q = find_(id);
     const acts = actionsOf_(id);
     q.status = statusOf_(q, acts, effectsFor_(q));
-    const right = {popis:'popis', opatreni:'opatreni', smeny:'shifts', rozhodnuti:'decide', piloti:'pilots', pricina:'analyze', uzavreni:'close'}[part];
+    const right = {popis:'popis', opatreni:'opatreni', smeny:'shifts', rozhodnuti:'decide', piloti:'pilots', pricina:'analyze', efekt24:'close', uzavreni:'close'}[part];
     requireRight_(rights_(q.createdBy, q.pilots, me)[right]);
     const signed = part === 'rozhodnuti' || part === 'uzavreni';
     const tx = signed ? transition_(q,part,f.version,f) : null;
@@ -810,7 +812,7 @@ function save_(id, part, f) {
       const pilots = d === 'VYŘEŠENO' ? [] : chosen; // ESKALACE: pilots optional (the analysis goes on)
       if (f.shifts !== undefined) q.shifts = onlyFrom_(f.shifts, cfg_().lists.shifts);
       Object.assign(q, { decision: d, decisionNote: note, pilots: pilotsCell_(pilots), decisionBy: me.name, decisionAt: nowIso_() });
-      if (d === 'VYŘEŠENO') { q.closedAt = q.decisionAt; q.closedBy = me.name; } // solved without 5 Proč: closed at once
+      // solved without 5 Proč: waits for "Efektivita 24 h" and "Uzavřít QRAP" (status SCHVÁLENÍ)
       text = '④ Rozhodnutí podepsáno: ' + DECISIONS[d] + (pilots.length ? ' · piloti: ' + pilots.map(p => p.name).join(', ') : '');
       if (pilots.length) notifyPilots_(q, pilots.map(p => p.email));
 
@@ -830,15 +832,26 @@ function save_(id, part, f) {
       syncStdAction_(q);
       text = '⑤ Analýza 5 Proč uložena';
 
-    } else { // 'uzavreni'
-      need_(canClose_(q), 'QRAP zatím nelze uzavřít – musí být ve stavu „Ověření 5 směn“.');
-      if (q.status !== 'SCHVÁLENÍ') {
-        const miss = checks_(q, actionsOf_(id), effState_(effectsOf_(id), effFrom_(actionsOf_(id)))).map((ok, i) => (ok ? '' : CHECK_LABELS[i])).filter(String);
-        need_(!miss.length, 'QRAP zatím nelze uzavřít. Chybí: ' + miss.join(', ') + '.');
+    } else if (part === 'efekt24') {
+      need_(canEffect_(q), 'Efektivitu lze potvrdit, až je QRAP připraven k uzavření.');
+      if (f.on === false) {
+        q.eff24At = ''; q.eff24By = '';
+        text = '⑥ Efektivita za posledních 24 h – potvrzení zrušeno';
+      } else {
+        const from = (Date.parse(q.created) || 0) + EFF24_MS;
+        need_(Date.now() >= from, 'Efektivitu za posledních 24 h lze potvrdit až od ' + fmtWhen_(new Date(from).toISOString()) + ' (24 h po nahlášení).');
+        q.eff24At = nowIso_(); q.eff24By = me.name;
+        text = '⑥ Efektivita zkontrolována za posledních 24 h';
       }
+
+    } else { // 'uzavreni'
+      need_(canClose_(q), 'QRAP zatím nelze uzavřít – nejdřív musí být hotové konečné akce (nebo rozhodnuto „Problém vyřešen“).');
+      const miss = q.status === 'SCHVÁLENÍ' ? (q.eff24At ? [] : [CHECK_LABELS[4]])
+        : checks_(q, actionsOf_(id), null).map((ok, i) => (ok ? '' : CHECK_LABELS[i])).filter(String);
+      need_(!miss.length, 'QRAP zatím nelze uzavřít. Chybí: ' + miss.join(', ') + '.');
       q.closedAt = nowIso_();
       q.closedBy = me.name;
-      text = '⑥ Uzavření QRAP podepsáno';
+      text = '⑥ QRAP uzavřen';
     }
     if (tx) commitTransition_(tx,q,text,before);
     else finish_(q,text);
@@ -1246,8 +1259,7 @@ function admin_(id, op, reason, version) {
     } else if (op === 'reopen') {
       need_(!isOpen_(q), 'Problém je otevřený.');
       if (q.cancelReason) q.cancelReason = '';
-      else if (q.decision === 'VYŘEŠENO') clearDecision_(q);
-      else { q.closedAt = ''; q.closedBy = ''; }
+      else Object.assign(q, { closedAt: '', closedBy: '', eff24At: '', eff24By: '' }); // the 24 h check is done again
       text = 'Znovu otevřeno: ' + why;
     } else {
       need_(q.decision && isOpen_(q), 'Odemknout lze jen otevřený QRAP s podepsaným rozhodnutím.');
@@ -1468,8 +1480,9 @@ function roleEmails_(role, c) {
   return out.filter(email => !off.has(email));
 }
 
+function fmtWhen_(iso) { return Utilities.formatDate(new Date(iso), tz_(), 'd. M. yyyy HH:mm'); }
 function clearDecision_(q) {
-  Object.assign(q, { decision: '', decisionNote: '', decisionBy: '', decisionAt: '', closedAt: '', closedBy: '' });
+  Object.assign(q, { decision: '', decisionNote: '', decisionBy: '', decisionAt: '', closedAt: '', closedBy: '', eff24At: '', eff24By: '' });
 }
 
 // =====================================================================================
@@ -1477,9 +1490,9 @@ function clearDecision_(q) {
 // =====================================================================================
 
 /**
- * OPATŘENÍ → ROZHODNUTÍ → (VYŘEŠENO = closed at once) | ANALÝZA → AKCE → OVĚŘENÍ → UZAVŘENO (closure signature)
- * ANALÝZA: root cause not marked or no action yet (after "neefektivní" a NEW action is needed).
- * SCHVÁLENÍ only appears for older QRAPs decided "VYŘEŠENO" before this version: they still need the closure signature.
+ * OPATŘENÍ → ROZHODNUTÍ → VYŘEŠENO: SCHVÁLENÍ | ANALÝZA → AKCE → OVĚŘENÍ → UZAVŘENO
+ * SCHVÁLENÍ / OVĚŘENÍ wait for "Efektivita zkontrolována za posledních 24 h" and the button "Uzavřít QRAP".
+ * ANALÝZA: root cause not marked or no action yet (after an old "neefektivní" 5-shift row a NEW action is needed).
  */
 function statusOf_(q, acts, effs) {
   if (q.cancelReason) return 'ZRUŠENO';
@@ -1533,11 +1546,12 @@ function effState_(rows, from) {
     allOk: ok.length === 5 && ok.filter((x, i) => ok.indexOf(x) === i).length === 5 };
 }
 
-/** Closure conditions ("Uzavření QRAP schváleno"): one true / false per label in CHECK_LABELS. */
+/** Closure conditions (button "Uzavřít QRAP"): one true / false per label in CHECK_LABELS. The 5-shift check is gone –
+ *  "Efektivita zkontrolována za posledních 24 h" (eff24At) took its place. eff is no longer used. */
 function checks_(q, acts, eff) {
   const defs = defActions_(acts);
   return [q.status === 'OVĚŘENÍ', rootOk_(q), defs.length > 0 && defs.every(a => a.done),
-    q.std === 'NE' || (q.std === 'ANO' && !!q.stdRef && defs.some(a => a.kind === 'STD' && a.done)), eff.allOk, !!q.learned];
+    q.std === 'NE' || (q.std === 'ANO' && !!q.stdRef && defs.some(a => a.kind === 'STD' && a.done)), !!q.eff24At, !!q.learned];
 }
 
 /** Recalculate ③ completeness and the status, save the row and queue the history. lock_() does flush + version. */
@@ -1634,7 +1648,7 @@ function rights_(creator, pilots, actor) {
   const reporter = write && actor.email === String(creator || '').trim().toLowerCase();
   const analysis = supervisor || (write && pilotsOf_(pilots).some(p => p.email === actor.email));
   return {popis: reporter || supervisor, opatreni: reporter || lead, shifts: supervisor,
-    decide: supervisor, analyze: analysis, pilots: supervisor, effect: analysis || lead,
+    decide: supervisor, analyze: analysis, pilots: supervisor, effect: supervisor,
     close: supervisor, assess: supervisor};
 }
 function rightsMask_(rights) { return bits_(CAN_KEYS.map(k => rights[k])); }
@@ -1652,7 +1666,7 @@ function beforeDecision_(q) { return isOpen_(q) && !q.decision; } // ① ② ③
 function undecided_(q) { return !q.cancelReason && !q.closedAt && !q.decision; } // the same, without reading the status
 function canDecide_(q) { return q.status === 'ROZHODNUTÍ'; }
 function canAnalyze_(q) { return isAnalysis_(q); }
-function canEffect_(q) { return q.status === 'OVĚŘENÍ'; }
+function canEffect_(q) { return q.status === 'OVĚŘENÍ' || q.status === 'SCHVÁLENÍ'; } // the 24 h check (the 5 shifts are gone)
 function canClose_(q) { return q.status === 'OVĚŘENÍ' || q.status === 'SCHVÁLENÍ'; }
 function canAssess_(q) { return q.status !== 'ZRUŠENO'; }
 
@@ -1871,7 +1885,7 @@ function setHead_(t, head) {
   t.last = Math.max.apply(null, cols);
 }
 
-const QRAP_EXTENSIONS = ['revision', 'partVersion', 'productionSupervisor', 'apuManager', 'alertTestMode', 'alertTestRecipient', 'wrongKind'];
+const QRAP_EXTENSIONS = ['revision', 'partVersion', 'productionSupervisor', 'apuManager', 'alertTestMode', 'alertTestRecipient', 'wrongKind', 'eff24By', 'eff24At'];
 function ensureQrapColumns_() {
   const t = head_(memo_(TAB.qraps));
   const missing = QRAP_EXTENSIONS.filter(key => t.idx[key] < 0);
@@ -3329,7 +3343,7 @@ const STEP_MS = 24 * 3600000;
 const STEP_TEXT = {
   D: {remind: 'připomínka: čeká na vaše rozhodnutí ④', late: 'zpožděno: chybí rozhodnutí ④ (Supervizor logistiky)'},
   P: {remind: 'připomínka: vyplňte 5 Proč a konečné akce ⑤ ⑥', late: 'zpožděno: pilot nevyplnil 5 Proč a konečné akce'},
-  C: {remind: 'připomínka: podepište uzavření QRAP', late: 'zpožděno: uzavření QRAP není podepsané'}
+  C: {remind: 'připomínka: potvrďte efektivitu 24 h a uzavřete QRAP', late: 'zpožděno: QRAP čeká na uzavření'}
 };
 
 /** Working time between two instants: Saturday and Sunday (the script's time zone) do not count. */
@@ -3360,7 +3374,7 @@ function stepOf_(q, acts, effs) {
   if (status === 'ROZHODNUTÍ') key = 'D';
   else if (status === 'ANALÝZA') key = 'P';
   else if (status === 'SCHVÁLENÍ') key = 'C';
-  else if (status === 'OVĚŘENÍ' && checks_(Object.assign({}, q, {status}), acts, effState_(effs, effFrom_(acts))).every(Boolean)) key = 'C';
+  else if (status === 'OVĚŘENÍ' && checks_(Object.assign({}, q, {status}), acts, null).every((ok, i) => ok || i === 4)) key = 'C'; // left: the 24 h check + closing
   return {key, status};
 }
 /** When the step began, for a QRAP seen for the first time (written before step clocks existed). */
@@ -3373,7 +3387,7 @@ function stepStartGuess_(key, q, effs) {
 function stepWho_(q, status, key, sups) {
   if (status === 'OPATŘENÍ') return '③ Okamžitá opatření – autor hlášení / Team Leader';
   if (key === 'D') return LOGISTICS_ROLE + (sups.length ? ' – ' + sups.map(email => nameOf_(email)).join(', ') : '');
-  if (key === 'C') return 'Supervizor / Manažer logistiky – podpis uzavření';
+  if (key === 'C') return 'Supervizor / Manažer logistiky – efektivita 24 h a uzavření';
   if (['ANALÝZA', 'AKCE', 'OVĚŘENÍ'].includes(status)) {
     const names = pilotsOf_(q.pilots).map(p => p.name || p.email);
     return names.length ? 'Pilot – ' + names.join(', ') : 'Supervizor logistiky – přidělit pilota';

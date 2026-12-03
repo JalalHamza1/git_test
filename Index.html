@@ -492,6 +492,7 @@ details.more-stats > summary { padding: var(--s3) 0; }
 .p6-bottom { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
 .p6-eff { display: flex; gap: 3px; margin-top: 3px; }
 .p6-eff span { width: 19px; height: 19px; border-radius: 50%; border: 1.5px solid #7f8b86; display: grid; place-items: center; font-size: 10px; font-weight: 700; }
+.p6-eff24 .btn, .p6-close .btn { margin-top: 5px; }
 .p6-eff span.on { background: var(--accent-deep); border-color: var(--accent-deep); color: #fff; }
 .pp-late { font-weight: 800; }
 /* ⑦ */
@@ -870,14 +871,14 @@ const STATUS = {
   'ROZHODNUTÍ': { label: '④ Rozhodnutí', cls: 'warn', next: '④ Rozhodnutí OJT', who: 'supervizor' },
   'ANALÝZA':    { label: '⑤ 5 Proč', cls: 'step', next: '⑤ 5 Proč a ⑥ konečné akce', who: 'piloti' },
   'AKCE':       { label: '⑥ Akce', cls: 'step', next: '⑥ Konečné akce', who: 'piloti akcí' },
-  'OVĚŘENÍ':    { label: '⑥ Ověření 5 směn', cls: 'step', next: '⑥ Efektivita 5 směn, potom podpis uzavření', who: 'pilot QRAP, Team Leader nebo supervizor' },
-  'SCHVÁLENÍ':  { label: 'Ke schválení', cls: 'warn', next: 'Podpis uzavření', who: 'supervizor nebo manažer' },
+  'OVĚŘENÍ':    { label: '⑥ K uzavření', cls: 'step', next: 'Efektivita za posledních 24 h, potom Uzavřít QRAP', who: 'supervizor nebo manažer' },
+  'SCHVÁLENÍ':  { label: 'K uzavření', cls: 'warn', next: 'Efektivita za posledních 24 h, potom Uzavřít QRAP', who: 'supervizor nebo manažer' },
   'UZAVŘENO':   { label: 'Uzavřeno', cls: 'ok' },
   'ZRUŠENO':    { label: 'Zrušeno', cls: 'muted' }
 };
 const DECISIONS = [
   { value: 'POKRAČOVAT', label: 'Pokračovat s analýzou a 5 Proč', sub: 'Příčina není známá nebo je co se naučit → vyberete piloty, dostanou upozornění.' },
-  { value: 'VYŘEŠENO', label: 'Problém vyřešen: ŽÁDNÉ 5 Proč', sub: 'Opatření a OJT problém vyřešily. QRAP se hned uzavře.' },
+  { value: 'VYŘEŠENO', label: 'Problém vyřešen: ŽÁDNÉ 5 Proč', sub: 'Opatření a OJT problém vyřešily. Po 24 h od nahlášení se potvrdí efektivita a QRAP se uzavře tlačítkem.' },
   { value: 'ESKALACE', label: 'Eskalace na vyšší úroveň (manažer)', sub: 'Přesahuje oblast → řeší manažer, analýza pokračuje.' } // NOTIF: no notification
 ];
 const CRITERIA = [
@@ -1452,7 +1453,13 @@ const pilotsOf = q => split(q.pilots).map(x => {
 });
 const pilotNames = q => pilotsOf(q).map(p => p.name).join(', ');
 /** Everything for the closure fulfilled – only the signature is missing (the same rule as the filter "Čeká na uzavření"). */
-const readyToClose = q => q.status === 'SCHVÁLENÍ' || (q.status === 'OVĚŘENÍ' && Array.isArray(q.checklist) && q.checklist.length > 0 && q.checklist.every(c => c.ok));
+// (the 24 h check, item 4, is done by the same person who closes – it does not count here)
+const readyToClose = q => q.status === 'SCHVÁLENÍ' || (q.status === 'OVĚŘENÍ' && Array.isArray(q.checklist) && q.checklist.length > 0 && q.checklist.every((c, i) => c.ok || i === 4));
+/** "Efektivita zkontrolována za posledních 24 h" can be confirmed 24 h after the QRAP was made (Code.gs EFF24_MS). */
+const eff24From = q => new Date((Date.parse(q.created) || 0) + 24 * 3600e3);
+/** What is still missing for "Uzavřít QRAP". */
+const closeMissing = q => q.status === 'SCHVÁLENÍ' ? (q.eff24At ? [] : [(q.checklist[4] || {}).label || 'efektivita za posledních 24 h'])
+  : (q.checklist || []).filter(c => !c.ok).map(c => c.label);
 /**
  * Who is on turn ("Další krok" on the board and the QRAP page; the alerts say the same, Code.gs stepWho_):
  * ④ the people of Supervizor logistiky in Správa → Notifikace, ⑤ ⑥ and the 5 shifts the pilots, the closure the position.
@@ -1466,7 +1473,7 @@ function whoNow(q) {
   if (['ANALÝZA', 'AKCE', 'OVĚŘENÍ'].includes(q.status)) return pilotNames(q) ? 'Pilot: ' + pilotNames(q) : 'Pilot: zatím nepřidělen – Supervizor logistiky';
   return (STATUS[q.status] || {}).who || '';
 }
-const nextNow = q => (readyToClose(q) ? 'Podpis uzavření' : (STATUS[q.status] || {}).next || '');
+const nextNow = q => (readyToClose(q) ? (q.eff24At ? 'Uzavřít QRAP' : 'Efektivita za posledních 24 h, potom Uzavřít QRAP') : (STATUS[q.status] || {}).next || '');
 function badge(q) { const st = STATUS[q.status] || { label: q.status, cls: '' }; return h('span', { class: 'badge ' + st.cls }, st.label); }
 
 /** Small line icons (24×24, drawn with the text colour). */
@@ -1639,7 +1646,7 @@ const FILTERS = {
   all:       { label: 'Vše', test: q => q.status !== 'ZRUŠENO' },
   open:      { label: 'Otevřené', test: isOpen },
   decide:    { label: 'Čeká na rozhodnutí', test: q => q.status === 'ROZHODNUTÍ' },
-  approve:   { label: 'Čeká na uzavření', test: q => q.status === 'SCHVÁLENÍ' || (q.status === 'OVĚŘENÍ' && Array.isArray(q.checklist) && q.checklist.length > 0 && q.checklist.every(c => c.ok)) },
+  approve:   { label: 'Čeká na uzavření', test: q => readyToClose(q) },
   late:      { label: 'Po termínu', test: isLate, alert: true },
   closed:    { label: 'Uzavřené', test: q => q.status === 'UZAVŘENO' },
   cancelled: { label: 'Zrušené', test: q => q.status === 'ZRUŠENO' }
@@ -2317,9 +2324,7 @@ function paperBody(q, big, ed, context) {
       rowsMax(acts).map(actRow), E.action && E.editNo === 'new' ? editRow : null),
     more(acts)),
     h('div', { class: 'p6-bottom' },
-      ppBox('Uzavření QRAP schváleno:', q.closedBy ? q.closedBy + ' · ' + fmtDT(q.closedAt) : ''),
-      h('div', { class: 'pp-box' }, h('span', { class: 'pp-l' }, 'Efektivita zkontrolována na 5 směnách bez chyb'),
-        h('div', { class: 'p6-eff', title: 'Efektivní na ' + q.eff.ok + ' z 5 směn' }, [1, 2, 3, 4, 5].map(i => h('span', { class: i <= q.eff.ok ? 'on' : '' }, i))))),
+      eff24Box(q), closeBox(q)),
     E.std ? boxE('Příležitost k aktualizaci STANDARDU?', E.std) : h('div', { class: 'pp-box' }, h('span', { class: 'pp-l' }, 'Příležitost k aktualizaci STANDARDU?'),
       h('div', null, cb(q.std === 'NE', 'NE'), cb(q.std === 'ANO', 'ANO ' + (q.std === 'ANO' ? q.stdRef : '……………'))),
       h('small', { class: 'sub pp-hint' }, '(Např: Pracovní instrukce, …)')));
@@ -2410,7 +2415,6 @@ function detailPage() {
     ed ? h('div', { class: 'float-bar no-print', role: 'region', 'aria-label': 'Uložit změny' },
       h('b', null, 'Upravujete ' + BLOCK_NAMES[ed.main]), ed.bar) : null,
     editorPanel(q),
-    q.status === 'OVĚŘENÍ' ? h('div', { class: 'card no-print' }, effectBox(q)) : null,
     q.status === 'OVĚŘENÍ' || q.status === 'SCHVÁLENÍ' ? h('div', { class: 'card no-print' }, closureBox(q)) : null,
     assessList(q),
     historyBox(q), adminBox(q));
@@ -2431,7 +2435,7 @@ function nextBar(q) {
 function nextBox(q) {
   if (q.status === 'UZAVŘENO') {
     return h('div', { class: 'next ok' }, h('span', { class: 'lbl' }, 'Stav'), h('b', null, '✓ Uzavřeno ' + fmtDT(q.closedAt)),
-      h('span', { class: 'sub' }, (q.decision === 'VYŘEŠENO' ? 'vyřešeno bez 5 Proč' : 'po ověření 5 směn') + ' · uzavřel(a) ' + q.closedBy));
+      h('span', { class: 'sub' }, (q.decision === 'VYŘEŠENO' ? 'vyřešeno bez 5 Proč' : 'po 5 Proč a konečných akcích') + ' · uzavřel(a) ' + q.closedBy));
   }
   if (q.status === 'ZRUŠENO') return h('div', { class: 'next' }, h('span', { class: 'lbl' }, 'Stav'), h('b', null, 'Zrušeno'), h('span', { class: 'sub' }, q.cancelReason));
   const st = STATUS[q.status] || { next: q.status, who: '' };
@@ -2440,7 +2444,8 @@ function nextBox(q) {
   let extra = '';
   if (q.status === 'OPATŘENÍ') extra = 'chybí: ' + (q.s3Missing || []).join(', ') + ' · termín ' + fmtDT(deadline3(q).toISOString());
   if (q.status === 'AKCE') extra = 'otevřené akce: ' + actsOf(q.id, '⑥').filter(a => !a.done).length;
-  if (q.status === 'OVĚŘENÍ') extra = 'efektivní na ' + q.eff.ok + ' z 5 směn';
+  if (readyToClose(q)) extra = q.eff24At ? 'efektivita 24 h potvrzena – zbývá Uzavřít QRAP'
+    : Date.now() < eff24From(q).getTime() ? 'efektivitu lze potvrdit od ' + fmtDT(eff24From(q).toISOString()) : 'efektivitu lze potvrdit';
   return h('div', { class: 'next' + (late ? ' bad' : '') },
     h('span', { class: 'lbl' }, 'Další krok'), h('b', null, nextNow(q) || st.next), h('span', { class: 'sub' }, 'Dělá: ' + who),
     extra ? h('span', { class: late ? 'late-txt' : 'sub' }, extra + (late ? ' – po termínu!' : '')) : null);
@@ -2580,7 +2585,7 @@ async function signDecision(b, q, F, shiftsAll) {
   const ok = await ask({ title: 'Podepsat rozhodnutí ④?', ok: 'Podepsat', cancel: 'Zpět',
     body: h('div', null,
       h('p', null, h('b', null, dec ? dec.label : d.decision)),
-      d.decision === 'VYŘEŠENO' ? h('p', null, 'QRAP se tím hned uzavře.') : null,
+      d.decision === 'VYŘEŠENO' ? h('p', null, 'QRAP se neuzavře hned: po 24 h od nahlášení potvrdíte efektivitu a stisknete „Uzavřít QRAP“.') : null,
       pilotText && d.decision !== 'VYŘEŠENO' ? h('p', null, 'Piloti (dostanou upozornění): ' + pilotText) : null,
       missing.length ? h('p', { class: 'note warn' }, 'Pozor: neinformované směny – ' + missing.join(', ') + '.') : null,
       h('p', { class: 'sub' }, 'Podpis = váš účet a čas. Změnit ho pak může jen manažer (Odemknout ①–④).')) });
@@ -2737,73 +2742,53 @@ function assessList(q) {
       a.feedback ? h('div', null, a.feedbackType ? h('b', null, a.feedbackType + ': ') : null, a.feedback) : null)));
 }
 
-/** ⑥ Efektivita – 5 směn. A shift counts only from the day the last final action was done; the checker is you. */
-function effectBox(q) {
-  const rows = S.effects.filter(e => e.qrapId === q.id);
-  if (!rows.length && q.status !== 'OVĚŘENÍ') return null;
-  const round = q.eff.round;
-  const fixed = actsOf(q.id, '⑥').map(a => a.done).filter(Boolean).sort().pop();
-  const minDay = fixed ? dayOf(fixed) : null;
-  const slot = n => rows.filter(e => e.round === round && e.slot === n).pop() || null;
-  const resultBadge = r => h('span', { class: 'badge ' + (r === 'EFEKTIVNÍ' ? 'ok' : r === 'NEEFEKTIVNÍ' ? 'bad' : '') }, r);
-  const tr = n => {
-    const cur = slot(n);
-    // an effective shift from before the last final action was finished no longer counts: it can be entered again
-    if (!q.can.effect || (cur && cur.result === 'EFEKTIVNÍ' && !(minDay && cur.date < minDay))) {
-      return h('tr', null, h('td', null, n), h('td', null, cur ? fmtD(cur.date) : '–'), h('td', null, cur ? cur.shift : ''),
-        h('td', null, cur ? resultBadge(cur.result) : ''), h('td', null, cur ? cur.by : ''), h('td'));
-    }
-    const date = h('input', { type: 'date', min: minDay, max: today(), value: cur ? cur.date : today(), 'aria-label': 'Datum směny ' + n });
-    const shift = h('select', { 'aria-label': 'Směna ' + n }, h('option', { value: '' }, '— směna —'), (S.lists.shifts || []).map(s => h('option', { value: s }, s)));
-    shift.value = cur ? cur.shift : '';
-    const result = h('select', { 'aria-label': 'Výsledek ' + n }, h('option', { value: '' }, '— výsledek —'),
-      ['EFEKTIVNÍ', 'NEOVĚŘENO', 'NEEFEKTIVNÍ'].map(r => h('option', { value: r }, r)));
-    result.value = cur ? cur.result : '';
-    // a saved result cannot be changed later (an effective slot stays, "neefektivní" restarts the count): asked first
-    const b = h('button', { class: 'btn small', onclick: async () => {
-      const miss = [!date.value && [date, 'datum'], !shift.value && [shift, 'směnu'], !result.value && [result, 'výsledek']].filter(Boolean);
-      if (miss.length) { miss[0][0].focus(); toast('Vyplňte ' + miss.map(m => m[1]).join(', ') + ' (slot ' + n + ').', true); return; }
-      if (date.value > today() || (minDay && date.value < minDay)) { date.focus(); toast('Datum směny musí být od ' + (minDay ? fmtD(minDay) : '') + ' do dneška.', true); return; }
-      const bad = result.value === 'NEEFEKTIVNÍ';
-      const ok = await ask({ title: 'Uložit slot ' + n + ': ' + result.value + '?', ok: bad ? 'Ano, chyba se objevila' : 'Uložit', cancel: 'Zpět', danger: bad,
-        text: fmtD(date.value) + ', směna ' + shift.value + '. ' + (bad
-          ? 'QRAP se vrátí do analýzy 5 Proč a počítání 5 směn začne znovu.' // NOTIF: no notification
-          : result.value === 'EFEKTIVNÍ' ? 'Efektivní slot už pak nepůjde změnit.' : 'Slot půjde později přepsat.') });
-      if (ok) submit(b, 'apiSaveEffect', [q.id, { version:q.revision, slot: n, date: date.value, shift: shift.value, result: result.value }], 6);
-    } }, 'Uložit');
-    return h('tr', null, h('td', null, n), h('td', null, date), h('td', null, shift), h('td', null, result),
-      h('td', { class: 'sub' }, S.me.name), h('td', null, b));
-  };
-  const older = rows.filter(e => e.round < round);
-  return h('div', { class: 'box' },
-    h('b', null, 'Efektivita zkontrolována na 5 směnách bez chyb'),
-    h('span', { class: 'sub' }, ' · kolo ' + round + ' · efektivní na ' + q.eff.ok + ' z 5 různých směn'),
-    h('p', { class: 'sub', style: 'margin:4px 0 8px' }, 'Každý slot musí být jiná směna (datum + směna), nejdříve ze dne, kdy byly hotové konečné akce' +
-      (minDay ? ' (' + fmtD(minDay) + ')' : '') + '. Jako kontrolor se uloží vaše jméno. „NEEFEKTIVNÍ“ vrátí QRAP do analýzy.'),
-    h('div', { class: 'slots-wrap' }, h('table', { class: 'slots' },
-      h('tr', null, ['Slot', 'Datum směny', 'Směna', 'Výsledek', 'Zkontroloval(a)', ''].map(x => h('th', null, x))),
-      [1, 2, 3, 4, 5].map(tr))),
-    older.length ? h('p', { class: 'sub', style: 'margin-top:8px' }, 'Předchozí kola: ' +
-      older.map(e => 'kolo ' + e.round + '/slot ' + e.slot + ' ' + e.result).join(', ')) : null);
+/** "Efektivita zkontrolována za posledních 24 h": ticked by the supervisor / manager, 24 h after the QRAP was made. */
+function eff24Toggle(q, btn) {
+  const on = !q.eff24At;
+  return ask(on ? { title: 'Potvrdit efektivitu za posledních 24 h?', text: 'Potvrzujete, že se problém za posledních 24 h neopakoval. Uloží se vaše jméno a čas.',
+    ok: 'Potvrdit', cancel: 'Zpět' } : { title: 'Zrušit potvrzení efektivity?', text: 'QRAP pak nepůjde uzavřít, dokud efektivitu znovu nepotvrdíte.', ok: 'Zrušit potvrzení', cancel: 'Zpět' })
+    .then(ok => { if (ok) submit(btn, 'apiSave', [q.id, 'efekt24', { version: q.revision, on }], 6, { done: on ? 'Efektivita potvrzena ✓' : 'Potvrzení zrušeno.' }); });
+}
+function closeQrap(q, btn) {
+  return ask({ title: 'Uzavřít ' + q.id + '?', text: 'QRAP se uzavře; vaše jméno a čas se uloží do historie. Znovu otevřít ho pak může jen manažer.',
+    ok: 'Uzavřít QRAP', cancel: 'Zpět' }).then(ok => { if (ok) submit(btn, 'apiSave', [q.id, 'uzavreni', { version: q.revision }], 6, { done: 'QRAP ' + q.id + ' uzavřen ✓' }); });
+}
+const closable = q => q.status === 'OVĚŘENÍ' || q.status === 'SCHVÁLENÍ';
+/** Paper ⑥, bottom left. */
+function eff24Box(q) {
+  const wait = closable(q) && !q.eff24At && Date.now() < eff24From(q).getTime();
+  const btn = closable(q) && q.can.effect ? h('button', { class: 'btn small no-print', disabled: wait, title: wait ? 'Možné od ' + fmtDT(eff24From(q).toISOString()) : null,
+    onclick: e => { e.stopPropagation(); eff24Toggle(q, e.currentTarget); } }, q.eff24At ? 'Zrušit' : 'Potvrdit') : null;
+  return h('div', { class: 'pp-box p6-eff24' }, h('span', { class: 'pp-l' }, 'Efektivita zkontrolována za posledních 24 h'),
+    h('div', null, cb(!!q.eff24At, q.eff24At ? q.eff24By + ' · ' + fmtDT(q.eff24At) : wait ? 'možné od ' + fmtDT(eff24From(q).toISOString()) : '')), btn);
+}
+/** Paper ⑥, bottom right: the button "Uzavřít QRAP" (after closing: who and when). */
+function closeBox(q) {
+  if (q.closedAt) return ppBox('Uzavřít QRAP', '✓ ' + q.closedBy + ' · ' + fmtDT(q.closedAt));
+  const miss = closable(q) ? closeMissing(q) : ['nejdřív ④ a konečné akce'];
+  const btn = closable(q) && q.can.close ? h('button', { class: 'btn small primary no-print', disabled: miss.length > 0,
+    title: miss.length ? 'Chybí: ' + miss.join(', ') : null, onclick: e => { e.stopPropagation(); closeQrap(q, e.currentTarget); } }, 'Uzavřít QRAP') : null;
+  return h('div', { class: 'pp-box p6-close' }, h('span', { class: 'pp-l' }, 'Uzavřít QRAP'), btn || h('div', { class: 'pp-v' }, '……'));
 }
 
-/** Uzavření QRAP – after the 5 shifts (checklist); older QRAPs decided „Problém vyřešen“ also wait here for the signature. */
+/** Uzavření QRAP on the QRAP page: the conditions, the 24 h check and the button. */
 function closureBox(q) {
   if (q.status === 'UZAVŘENO') {
-    return h('div', { class: 'box ok' }, h('b', null, '✓ Uzavření QRAP podepsal(a) ' + q.closedBy), ' · ' + fmtDT(q.closedAt));
+    return h('div', { class: 'box ok' }, h('b', null, '✓ QRAP uzavřel(a) ' + q.closedBy), ' · ' + fmtDT(q.closedAt));
   }
-  if (q.status !== 'OVĚŘENÍ' && q.status !== 'SCHVÁLENÍ') return null;
-  const approve = q.status === 'SCHVÁLENÍ';
-  const ok = approve || q.checklist.every(c => c.ok);
-  const b = h('button', { class: 'btn primary', disabled: !ok, onclick: async () => {
-    if (!(await ask({ title: 'Podepsat uzavření ' + q.id + '?', text: 'QRAP se uzavře a podpis (váš účet a čas) se uloží do historie. ' +
-      'Znovu otevřít ho pak může jen manažer.', ok: 'Podepsat uzavření', cancel: 'Zpět' }))) return;
-    submit(b, 'apiSave', [q.id, 'uzavreni', {version:q.revision}], approve ? 4 : 6, { done: 'QRAP ' + q.id + ' uzavřen ✓' });
-  } }, 'Podepsat uzavření');
-  return h('div', { class: 'box' }, h('b', null, approve ? 'Uzavření' : 'Podmínky uzavření'),
-    approve ? h('p', { class: 'sub' }, 'Rozhodnuto „Problém vyřešen: ŽÁDNÉ 5 Proč“ – zbývá podepsat uzavření.')
-      : h('ul', { class: 'checklist' }, q.checklist.map(c => h('li', null, h('span', { class: c.ok ? 'ok' : 'no' }, c.ok ? '✓ ' : '✗ '), c.label))),
-    q.can.close ? h('div', null, h('div', { class: 'form-btns' }, b), signNote()) : null);
+  if (!closable(q)) return null;
+  const list = q.status === 'SCHVÁLENÍ' ? [{ label: (q.checklist[4] || {}).label, ok: !!q.eff24At }] : q.checklist;
+  const wait = !q.eff24At && Date.now() < eff24From(q).getTime();
+  const e24 = q.can.effect ? h('button', { class: 'btn', disabled: wait, onclick: e => eff24Toggle(q, e.currentTarget) },
+    q.eff24At ? 'Zrušit potvrzení efektivity' : 'Potvrdit efektivitu za posledních 24 h') : null;
+  const miss = closeMissing(q);
+  const b = h('button', { class: 'btn primary', disabled: miss.length > 0, onclick: e => closeQrap(q, e.currentTarget) }, 'Uzavřít QRAP');
+  return h('div', { class: 'box' }, h('b', null, 'Uzavření QRAP'),
+    q.status === 'SCHVÁLENÍ' ? h('p', { class: 'sub' }, 'Rozhodnuto „Problém vyřešen: ŽÁDNÉ 5 Proč“ – zbývá potvrdit efektivitu a uzavřít.') : null,
+    h('ul', { class: 'checklist' }, list.map(c => h('li', null, h('span', { class: c.ok ? 'ok' : 'no' }, c.ok ? '✓ ' : '✗ '), c.label,
+      c.label === (q.checklist[4] || {}).label ? h('span', { class: 'sub' }, q.eff24At ? ' – ' + q.eff24By + ' · ' + fmtDT(q.eff24At)
+        : wait ? ' – možné od ' + fmtDT(eff24From(q).toISOString()) : '') : null))),
+    q.can.close || q.can.effect ? h('div', null, h('div', { class: 'form-btns' }, e24, q.can.close ? b : null), signNote()) : null);
 }
 
 function historyBox(q) {
@@ -4216,12 +4201,12 @@ const SETTING_LABELS = {
   ODKAZ_APLIKACE: 'Odkaz aplikace (do upozornění a QR kódu)' // NOTIF
 };
 const ROLE_HELP = { '':'vlastní hlášení a přidělená práce', 'MONITOR':'pouze čtení (nástěnná tabule)',
-  'TEAM LEADER':'okamžitá opatření a ověření směn', 'SUPERVIZOR':'rozhodnutí, piloti, uzavření a hodnocení',
+  'TEAM LEADER':'okamžitá opatření', 'SUPERVIZOR':'rozhodnutí, piloti, uzavření a hodnocení',
   'MANAŽER':'také zrušení, odemčení a znovuotevření QRAP', 'ADMIN':'všechna oprávnění včetně Správy' };
 // what being in a role of Správa → Notifikace means (the rights go with the first three)
 const NOTIF_ROLE_HELP = {
-  'Team Leader': 'Práva Team Leadera: ③ okamžitá opatření a ověření směn.',
-  'Supervizor logistiky': 'Práva supervizora: rozhodnutí ④, piloti, uzavření, hodnocení. Je „na řadě“ u ④ a podpisu uzavření, po 24 h dostane připomínku.',
+  'Team Leader': 'Práva Team Leadera: ③ okamžitá opatření.',
+  'Supervizor logistiky': 'Práva supervizora: rozhodnutí ④, piloti, uzavření, hodnocení. Je „na řadě“ u ④ a uzavření (efektivita 24 h + Uzavřít QRAP), po 24 h dostane připomínku.',
   'Manažer logistiky': 'Práva manažera: také zrušení, odemčení a znovuotevření QRAP. Po 48 h dostane eskalaci.',
   'Planning manager': 'Jen upozornění (bez dalších práv).'
 };
@@ -4464,8 +4449,8 @@ function helpPage() {
   const next = [
     ['④ Supervizor', 'informuje směny a rozhodne: 5 Proč, vyřešeno, nebo eskalace'],
     ['⑤ ⑥ Piloti', 'najdou příčinu (5 Proč) a zadají konečné akce'],
-    ['⑥ Ověření', 'akce je efektivní na 5 různých směnách'],
-    ['Uzavření', 'podpis uzavření · ⑦ hodnocení QRQC']
+    ['⑥ Ověření', 'efektivita zkontrolována za posledních 24 h (supervizor / manažer)'],
+    ['Uzavření', 'tlačítko „Uzavřít QRAP“ · ⑦ hodnocení QRQC']
   ];
   return h('div', { class: 'howto' },
     pageHead('Jak vyplnit QRAP', h('div', { class: 'intro' }, h('span', null, 'Hlášení vyplňuje ten, kdo problém našel – 7 krátkých kroků.'),
