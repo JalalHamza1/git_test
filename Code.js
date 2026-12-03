@@ -171,6 +171,7 @@ const ROLE_RIGHTS = [[MANAGER_ROLE, 'MANAŽER'], [LOGISTICS_ROLE, 'SUPERVIZOR'],
 const ADMIN_ROLES = ['ADMIN', 'MONITOR']; // what tab Admini still decides
 const ROUTE_PREFIX = 'Výroba → APU: '; // older notification settings
 const SPU_RECIPIENT = 'APU Manager';
+const PRODUCTION_LIST = 'Supervizor výroby – na výběr'; // Notifikace row: the choices shown in the QRAP form (nobody is alerted just for being here)
 const SPU_RECIPIENT_OLD = 'Supervizor SPU'; // the row name before the rename – still read until Správa saves again
 /** One spelling per role: "Supervizor" (older) = Supervizor logistiky, "team leader" = Team Leader … */
 function alertRole_(value) {
@@ -255,7 +256,7 @@ const FP_FIELDS = {
 };
 
 /** Change this text whenever you deploy a new version: open pages then offer "Obnovit stránku". */
-const APP_BUILD = '2026-12-03-notifikace-roles';
+const APP_BUILD = '2026-12-03-production-list';
 
 const PERF = {
   FULL_READ_CELLS: 15000, // a tab up to this size is read in one call; a bigger one by ID column + matching rows
@@ -1452,7 +1453,9 @@ function roster_(c) {
     if (names.length) roles[role] = names;
   });
   const spu = c.notif.spuSupervisor;
-  return { roles: roles, apu: spu && !off.has(spu) ? nameOf_(spu, c) : '' };
+  // Supervizor výroby: the people the form offers to tick (e-mail + name)
+  const production = (c.notif.production || []).filter(email => !off.has(email)).map(email => ({ e: email, n: nameOf_(email, c) || email }));
+  return { roles: roles, apu: spu && !off.has(spu) ? nameOf_(spu, c) : '', production: production };
 }
 
 /** The people of one role in Správa → Notifikace who can get alerts (not switched off in Admini). Until the move of tab
@@ -2784,7 +2787,7 @@ let NOTIF_SS_ = null; // per request: the notification file itself (also holds t
 
 /** The lists of the tab Notifikace (empty lists when the tab does not exist yet: nobody is notified). */
 function readNotif_() {
-  const out = {create: [], roles: Object.create(null), spuSupervisor:'', spuNeedsSelection:false, testMode:'NORMAL', testRecipient:''};
+  const out = {create: [], roles: Object.create(null), production: [], spuSupervisor:'', spuNeedsSelection:false, testMode:'NORMAL', testRecipient:''};
   const sh = (SS_ || (SS_ = SpreadsheetApp.getActiveSpreadsheet())).getSheetByName(NOTIF.TAB);
   if (!sh) return out;
   const priorManagers = new Set(), spuValues = new Set();
@@ -2794,6 +2797,7 @@ function readNotif_() {
     if (k === 'Testovací režim') out.testMode = ['NORMAL','PAUSED','ONE'].includes(String(r[1])) ? String(r[1]) : 'PAUSED';
     else if (k === 'Testovací příjemce') out.testRecipient = v.length === 1 ? v[0] : '';
     else if (k === NOTIF.CREATE) out.create = v;
+    else if (k === PRODUCTION_LIST) out.production = v;
     else if (k === SPU_RECIPIENT || k === SPU_RECIPIENT_OLD) {
       explicit = true;
       v.forEach(email => spuValues.add(email));
@@ -2876,6 +2880,7 @@ function trackedEmails_(c) {
   c.people.forEach(p => { if (p.active && EMAIL_RE.test(p.email)) out.add(p.email); });
   Object.keys(c.notif.roles).forEach(role => c.notif.roles[role].forEach(email => out.add(email)));
   if (c.notif.spuSupervisor) out.add(c.notif.spuSupervisor);
+  (c.notif.production || []).forEach(email => out.add(email));
   return [...out].filter(email => EMAIL_RE.test(email)).sort();
 }
 /** Somebody whose name was never looked up (just added to a role, first page load after a deploy). */
@@ -3100,14 +3105,18 @@ function saveNotif_(o) {
     'Vyberte supervizora SPU z firemního HR.');
   alert.filter(r => r !== PRODUCTION_ROLE).forEach(r => { lists.roles[r] = emailList_(roles[r]); });
   need_(!emailList_(roles[PRODUCTION_ROLE]).length, 'Supervizory výroby vybírá uživatel přímo ve formuláři QRAP.');
+  // the choices for Supervizor výroby (a page from before this field keeps the saved list)
+  const production = Object.prototype.hasOwnProperty.call(o, 'production') ? emailList_(o.production) : (cfg_().notif.production || []);
+  need_(production.length <= 100, 'Supervizor výroby – na výběr: nejvýš 100 osob.');
   need_(o.version === digest_([cfg_().notif,alert]), ADMIN_STALE_);
   const was = cfg_().notif.roles; // AUDIT-M1: a role that left the list keeps its row (shown in Správa), nothing is lost silently
   const orphans = Object.keys(was).filter(r => alert.indexOf(r) < 0 && was[r].length);
-  const all = lists.create.concat(...Object.values(lists.roles), spuValues);
+  const all = lists.create.concat(...Object.values(lists.roles), spuValues, production);
   const bad = all.filter((x, i, a) => !EMAIL_RE.test(x) && a.indexOf(x) === i);
   need_(!bad.length, 'Toto není e-mail: ' + bad.join(', ') + '.');
   need_(all.length <= 500, 'Příliš mnoho adres (max 500).');
-  const added = lists.create.filter(email => !cfg_().notif.create.includes(email));
+  const added = lists.create.filter(email => !cfg_().notif.create.includes(email))
+    .concat(production.filter(email => !(cfg_().notif.production || []).includes(email)));
   Object.keys(lists.roles).forEach(role => {
     const existing = was[role] || [];
     added.push(...lists.roles[role].filter(email => !existing.includes(email)));
@@ -3124,7 +3133,7 @@ function saveNotif_(o) {
     if (spuSupervisor && spuSupervisor !== readNotif_().spuSupervisor) requirePushRecipients_([spuSupervisor]);
     const rows = [['Kategorie', 'E-maily'], ["'" + NOTIF.CREATE, lists.create.join(', ')]]
       .concat(Object.keys(lists.roles).map(r => ["'" + NOTIF.ROLE + r, lists.roles[r].join(', ')]),
-        [["'" + SPU_RECIPIENT,spuSupervisor], ["'Testovací režim",testMode], ["'Testovací příjemce",testRecipient]],
+        [["'" + SPU_RECIPIENT,spuSupervisor], ["'" + PRODUCTION_LIST, production.join(', ')], ["'Testovací režim",testMode], ["'Testovací příjemce",testRecipient]],
         orphans.map(r => ["'" + NOTIF.ROLE + r, was[r].join(', ')])); // AUDIT-M1 (the old row "Piloti" is not written back)
     const ss = SS_ || (SS_ = SpreadsheetApp.getActiveSpreadsheet());
     const sh = ss.getSheetByName(NOTIF.TAB) || ss.insertSheet(NOTIF.TAB);
@@ -3150,7 +3159,8 @@ function notifAdmin_(c) {
     roles: (c.lists.alert || []).filter(r => r !== PRODUCTION_ROLE).map(r => ({ role: r, emails: n.roles[r] || [] })),
     ok: false, status: '', noOsc: [], off: [],
     orphans: Object.keys(n.roles).filter(r => (c.lists.alert || []).indexOf(r) < 0 && n.roles[r].length) }; // AUDIT-M1
-  const all = n.create.concat(...out.roles.map(r => r.emails), n.spuSupervisor ? [n.spuSupervisor] : []).filter((x, i, a) => a.indexOf(x) === i);
+  out.production = n.production || [];
+  const all = n.create.concat(...out.roles.map(r => r.emails), n.spuSupervisor ? [n.spuSupervisor] : [], out.production).filter((x, i, a) => a.indexOf(x) === i);
   out.off = all.filter(e => c.people.some(p => p.email === e && !wantsMail_(p)));
   out.noSupervisor = !roleEmails_(LOGISTICS_ROLE, c).length; // nobody gets the ④ decision and the closure
   const props=PropertiesService.getScriptProperties();

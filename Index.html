@@ -3025,16 +3025,20 @@ function makeForm(values) {
       items[key] = { label, req: o.req, get: () => el.value, focus: () => el.focus() };
       return wrap(key, label, el, o);
     },
+    /** options: texts, or {value, label} when the shown text differs from the saved value (e.g. name / e-mail) */
     checks(key, label, options, o = {}) {
       const cur = split(val(key));
-      const boxes = options.concat(cur.filter(x => !options.includes(x))).map(x => {
+      const opts = options.map(x => (typeof x === 'string' ? { value: x, label: x } : x));
+      const extra = cur.filter(x => !opts.some(y => y.value === x)).map(x => ({ value: x, label: (o.labelOf && o.labelOf(x)) || x }));
+      const boxes = opts.concat(extra).map(({ value: x, label: text }) => {
         const box = h('input', { type: 'checkbox', checked: cur.includes(x) });
-        const lb = h('label', { class: 'check' + (box.checked ? ' on' : '') }, box, x);
+        const lb = h('label', { class: 'check' + (box.checked ? ' on' : '') }, box, text);
         box.addEventListener('change', () => { lb.classList.toggle('on', box.checked); if (o.onchange) o.onchange(read()); });
-        return { cb: box, x, lb };
+        return { cb: box, x, text, lb };
       });
       const read = () => boxes.filter(b => b.cb.checked).map(b => b.x);
-      items[key] = { label, req: o.req, get: () => read().join(', '), focus: () => boxes[0] && boxes[0].cb.focus(),
+      items[key] = { label, req: o.req, get: () => read().join(', '), names: () => boxes.filter(b => b.cb.checked).map(b => b.text).join(', '),
+        focus: () => boxes[0] && boxes[0].cb.focus(),
         set: list => boxes.forEach(b => { b.cb.checked = list.includes(b.x); b.lb.classList.toggle('on', b.cb.checked); }) };
       return wrap(key, label, h('div', { class: 'checks' }, boxes.map(b => b.lb)), Object.assign({ group: true }, o));
     },
@@ -3206,10 +3210,16 @@ function popisForm(v, isNew, photoState, onPhoto) {
   const L = S.lists;
   const howOther = showIf(F.input('howOther', 'JAK – jiné (napište)', { req: true, ph: 'napište jiné', len: 200 }), isOther(v.how));
   const whatOther = showIf(F.input('whatOther', 'CO – jiné (napište)', { req: true, ph: 'napište jiné', len: 200 }), isOther(v.what));
-  const productionBox = showIf(F.people('productionSupervisor', 'Supervizoři výroby', {
-    req:true, max:10, ph:'Jméno nebo e-mail supervizora…',
-    help:'Vyberte jednoho nebo více lidí z HR. PUSH dostanou vybraní supervizoři a APU Manager nastavený správcem.'
-  }), split(v.notified).includes(PRODUCTION_ROLE));
+  // Supervizor výroby: the people the admin listed (Správa → Notifikace) to tick; without a list, the HR search as before
+  const prodList = (S.roster && S.roster.production) || [];
+  const prodName = email => { const p = prodList.find(x => x.e === email) || (S.people || []).find(x => x.email === email); return p ? (p.n || p.name) : ''; };
+  const productionBox = showIf(prodList.length
+    ? F.checks('productionSupervisor', 'Supervizoři výroby', prodList.map(p => ({ value: p.e, label: p.n })), {
+      req: true, labelOf: prodName, help: 'Zaškrtněte jednoho nebo více. PUSH dostanou zaškrtnutí supervizoři a APU Manager nastavený správcem.' })
+    : F.people('productionSupervisor', 'Supervizoři výroby', {
+      req:true, max:10, ph:'Jméno nebo e-mail supervizora…',
+      help:'Vyberte jednoho nebo více lidí z HR. PUSH dostanou vybraní supervizoři a APU Manager nastavený správcem.'
+    }), split(v.notified).includes(PRODUCTION_ROLE));
   const otherBox = showIf(F.people('notifiedOther', 'Jiné – kdo', { req: true, max: 10, ph: 'Jméno nebo e-mail z HR…' }), split(v.notified).some(isOther));
   const photos = isNew ? photoPicker(photoState, onPhoto) : null;
   // Co je špatně? = a choice from the list (Správa → Seznamy); the text is optional, required only for "Jiné".
@@ -4293,7 +4303,7 @@ function adminPage() {
     // "Name <e-mail>": the chips show the HR name, the form still sends only the e-mail
     const who = e => n.names && n.names[e] ? n.names[e] + ' (' + e + ')' : e;
     const named = list => list.map(e => n.names && n.names[e] ? n.names[e].replace(/[,<>]/g, ' ').trim() + ' <' + e + '>' : e).join(', ');
-    const values = { create:named(n.create), spuSupervisor:named(split(n.spuSupervisor)), testMode:n.testMode || 'NORMAL', testRecipient:named(split(n.testRecipient)) };
+    const values = { create:named(n.create), production:named(n.production || []), spuSupervisor:named(split(n.spuSupervisor)), testMode:n.testMode || 'NORMAL', testRecipient:named(split(n.testRecipient)) };
     const roles = n.roles.map((role, index) => {
       const key = 'role' + index;
       values[key] = named(role.emails);
@@ -4314,6 +4324,8 @@ function adminPage() {
       {value:'ONE',label:'Test – pouze jednomu příjemci'}
     ],{req:true,onchange:value=>showIf(tester,value==='ONE')});
 
+    const production = form.people('production', 'Supervizor výroby – na výběr', Object.assign({}, options, {
+      help: 'Tito lidé se ve formuláři QRAP ukážou k zaškrtnutí, když je vybrána role Supervizor výroby. Upozornění dostanou jen ti zaškrtnutí.' }));
     const spu = form.people('spuSupervisor','APU Manager',{
       max:1, ph:'Jméno nebo e-mail z HR…',
       help:'Tato osoba dostane PUSH pokaždé, když je v QRAP vybrána možnost Supervizor výroby.'
@@ -4321,7 +4333,7 @@ function adminPage() {
     const b = h('button', { class: 'btn primary', onclick: () => {
       const selected = form.read();
       if (!selected) return;
-      const o = {version:n.version, create:split(selected.create), roles:{}, spuSupervisor:selected.spuSupervisor,testMode:selected.testMode,testRecipient:selected.testRecipient};
+      const o = {version:n.version, create:split(selected.create), production:split(selected.production), roles:{}, spuSupervisor:selected.spuSupervisor,testMode:selected.testMode,testRecipient:selected.testRecipient};
       roles.forEach(role => { o.roles[role.label] = split(selected[role.key]); });
       call(b, 'apiSaveNotif', [o]);
     } }, 'Uložit notifikace');
@@ -4344,9 +4356,9 @@ function adminPage() {
       h('div', { class: 'grid' }, create),
       h('div', { class: 'sub-h', style: 'margin-top:16px' }, 'Kdo by měl být upozorněn? – lidé v rolích (dostanou upozornění; první tři role mají i práva)'),
       h('div', { class: 'cols3' }, roleFields),
-      h('h3',{class:'sub-h'},'APU Manager'),
+      h('h3',{class:'sub-h'},'Supervizor výroby'),
       n.spuNeedsSelection ? h('p',{class:'note warn'},'V předchozím nastavení bylo více různých příjemců APU. Vyberte jednoho supervizora SPU a uložte notifikace.') : null,
-      h('div',{class:'grid'},spu),
+      h('div',{class:'grid'},production,spu),
       h('div', { class: 'form-btns' }, b));
   }
   function listsCard() {
