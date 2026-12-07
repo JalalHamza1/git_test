@@ -172,6 +172,7 @@ const ROLE_RIGHTS = [[MANAGER_ROLE, 'MANAŽER'], [LOGISTICS_ROLE, 'SUPERVIZOR'],
 const ADMIN_ROLES = ['ADMIN', 'MONITOR']; // what tab Admini still decides
 const ROUTE_PREFIX = 'Výroba → APU: '; // older notification settings
 const SPU_RECIPIENT = 'APU Manager';
+const UNTIL_DECISION = 'Jen do rozhodnutí ④'; // Notifikace row: roles outside logistics – alerted only until ④ is signed
 const PRODUCTION_LIST = 'Supervizor výroby – na výběr'; // Notifikace row: the choices shown in the QRAP form (nobody is alerted just for being here)
 const SPU_RECIPIENT_OLD = 'Supervizor SPU'; // the row name before the rename – still read until Správa saves again
 /** One spelling per role: "Supervizor" (older) = Supervizor logistiky, "team leader" = Team Leader … */
@@ -258,7 +259,7 @@ const FP_FIELDS = {
 };
 
 /** Change this text whenever you deploy a new version: open pages then offer "Obnovit stránku". */
-const APP_BUILD = '2026-12-07-banner-fix';
+const APP_BUILD = '2026-12-07-until-decision';
 
 const PERF = {
   FULL_READ_CELLS: 15000, // a tab up to this size is read in one call; a bigger one by ID column + matching rows
@@ -1458,6 +1459,15 @@ function activePeople_(c) {
 
 /** Who gets the alerts of each role, by name – the page shows it under "Kdo by měl být upozorněn?" (new QRAP) and in
  *  "Další krok". The list "Po vytvoření QRAP" is not shown on purpose. apu = the APU Manager (Supervizor výroby). */
+/** Roles from outside logistics: after the ④ signature they get no more alerts (Správa → Notifikace, "Jen do
+ *  rozhodnutí ④"). Until the admin saves a choice: Supervizor výroby (+ APU Manager), Údržba, Kvalita and Jiné.
+ *  Supervizor and Manažer logistiky always stay – they lead the QRAP to its end. */
+function untilDecision_(c) {
+  c = c || cfg_();
+  const alert = c.lists.alert || [], saved = c.notif.untilDecision;
+  const roles = saved == null ? alert.filter(r => r === PRODUCTION_ROLE || isOther_(r) || ['UDRZBA', 'KVALITA'].includes(plain_(r))) : saved;
+  return roles.filter(r => alert.includes(r) && r !== LOGISTICS_ROLE && r !== MANAGER_ROLE);
+}
 function roster_(c) {
   const off = disabledRecipients_(), roles = {};
   (c.lists.alert || []).forEach(role => {
@@ -1467,7 +1477,7 @@ function roster_(c) {
   const spu = c.notif.spuSupervisor;
   // Supervizor výroby: the people the form offers to tick (e-mail + name)
   const production = (c.notif.production || []).filter(email => !off.has(email)).map(email => ({ e: email, n: nameOf_(email, c) || email }));
-  return { roles: roles, apu: spu && !off.has(spu) ? nameOf_(spu, c) : '', production: production };
+  return { roles: roles, apu: spu && !off.has(spu) ? nameOf_(spu, c) : '', production: production, until: untilDecision_(c) };
 }
 
 /** The people of one role in Správa → Notifikace who can get alerts (not switched off in Admini). Until the move of tab
@@ -2802,7 +2812,7 @@ let NOTIF_SS_ = null; // per request: the notification file itself (also holds t
 
 /** The lists of the tab Notifikace (empty lists when the tab does not exist yet: nobody is notified). */
 function readNotif_() {
-  const out = {create: [], roles: Object.create(null), production: [], spuSupervisor:'', spuNeedsSelection:false, testMode:'NORMAL', testRecipient:''};
+  const out = {create: [], roles: Object.create(null), production: [], untilDecision: null, spuSupervisor:'', spuNeedsSelection:false, testMode:'NORMAL', testRecipient:''};
   const sh = (SS_ || (SS_ = SpreadsheetApp.getActiveSpreadsheet())).getSheetByName(NOTIF.TAB);
   if (!sh) return out;
   const priorManagers = new Set(), spuValues = new Set();
@@ -2813,6 +2823,7 @@ function readNotif_() {
     else if (k === 'Testovací příjemce') out.testRecipient = v.length === 1 ? v[0] : '';
     else if (k === NOTIF.CREATE) out.create = v;
     else if (k === PRODUCTION_LIST) out.production = v;
+    else if (k === UNTIL_DECISION) out.untilDecision = list_(r[1]).map(alertRole_);
     else if (k === SPU_RECIPIENT || k === SPU_RECIPIENT_OLD) {
       explicit = true;
       v.forEach(email => spuValues.add(email));
@@ -3123,6 +3134,12 @@ function saveNotif_(o) {
   // the choices for Supervizor výroby (a page from before this field keeps the saved list)
   const production = Object.prototype.hasOwnProperty.call(o, 'production') ? emailList_(o.production) : (cfg_().notif.production || []);
   need_(production.length <= 100, 'Supervizor výroby – na výběr: nejvýš 100 osob.');
+  // roles alerted only until ④ (a page from before this field keeps the saved choice)
+  const untilDecision = Object.prototype.hasOwnProperty.call(o, 'untilDecision')
+    ? [...new Set((Array.isArray(o.untilDecision) ? o.untilDecision : list_(o.untilDecision)).map(r => alertRole_(txt_(r, 100))))]
+    : cfg_().notif.untilDecision;
+  if (untilDecision) need_(untilDecision.every(r => alert.includes(r) && r !== LOGISTICS_ROLE && r !== MANAGER_ROLE),
+    'Jen do rozhodnutí ④: vyberte role ze seznamu (kromě Supervizora a Manažera logistiky).');
   need_(o.version === digest_([cfg_().notif,alert]), ADMIN_STALE_);
   const was = cfg_().notif.roles; // AUDIT-M1: a role that left the list keeps its row (shown in Správa), nothing is lost silently
   const orphans = Object.keys(was).filter(r => alert.indexOf(r) < 0 && was[r].length);
@@ -3148,7 +3165,8 @@ function saveNotif_(o) {
     if (spuSupervisor && spuSupervisor !== readNotif_().spuSupervisor) requirePushRecipients_([spuSupervisor]);
     const rows = [['Kategorie', 'E-maily'], ["'" + NOTIF.CREATE, lists.create.join(', ')]]
       .concat(Object.keys(lists.roles).map(r => ["'" + NOTIF.ROLE + r, lists.roles[r].join(', ')]),
-        [["'" + SPU_RECIPIENT,spuSupervisor], ["'" + PRODUCTION_LIST, production.join(', ')], ["'Testovací režim",testMode], ["'Testovací příjemce",testRecipient]],
+        [["'" + SPU_RECIPIENT,spuSupervisor], ["'" + PRODUCTION_LIST, production.join(', ')]]
+          .concat(untilDecision ? [["'" + UNTIL_DECISION, untilDecision.join(', ')]] : []), [["'Testovací režim",testMode], ["'Testovací příjemce",testRecipient]],
         orphans.map(r => ["'" + NOTIF.ROLE + r, was[r].join(', ')])); // AUDIT-M1 (the old row "Piloti" is not written back)
     const ss = SS_ || (SS_ = SpreadsheetApp.getActiveSpreadsheet());
     const sh = ss.getSheetByName(NOTIF.TAB) || ss.insertSheet(NOTIF.TAB);
@@ -3175,6 +3193,8 @@ function notifAdmin_(c) {
     ok: false, status: '', noOsc: [], off: [],
     orphans: Object.keys(n.roles).filter(r => (c.lists.alert || []).indexOf(r) < 0 && n.roles[r].length) }; // AUDIT-M1
   out.production = n.production || [];
+  out.untilDecision = untilDecision_(c);
+  out.productionRole = (c.lists.alert || []).includes(PRODUCTION_ROLE);
   const all = n.create.concat(...out.roles.map(r => r.emails), n.spuSupervisor ? [n.spuSupervisor] : [], out.production).filter((x, i, a) => a.indexOf(x) === i);
   out.off = all.filter(e => c.people.some(p => p.email === e && !wantsMail_(p)));
   out.noSupervisor = !roleEmails_(LOGISTICS_ROLE, c).length; // nobody gets the ④ decision and the closure
@@ -3436,14 +3456,16 @@ function captureAlerts_(q, actions) {
     if (due) d.dues.push(due);
   });
   add(meta.create, 'create', 'nový QRAP', created, stepDue);
-  roles.forEach(role => add(meta.roles[role], 'role:' + (role === LOGISTICS_ROLE ? 'Supervizor' : role), 'role: ' + role,
+  // after the ④ signature the roles from outside logistics (Jen do rozhodnutí ④) get nothing more – their rows go
+  const stopped = q.decision ? untilDecision_() : [];
+  roles.filter(role => stopped.indexOf(role) < 0).forEach(role => add(meta.roles[role], 'role:' + (role === LOGISTICS_ROLE ? 'Supervizor' : role), 'role: ' + role,
     oldMeta && addedRoles.indexOf(role) >= 0 ? now : created, stepDue));
-  if (selectedRoles.includes(PRODUCTION_ROLE)) {
+  if (selectedRoles.includes(PRODUCTION_ROLE) && stopped.indexOf(PRODUCTION_ROLE) < 0) {
     const at = oldMeta ? Date.parse(q.updated) : created;
     add(emailList_(q.productionSupervisor), 'production', PRODUCTION_ROLE, at, stepDue);
     add([q.apuManager], 'apu', 'APU Manager', at, stepDue);
   }
-  if (roles.some(isOther_)) add(alertPeople_(q.notifiedOther).map(p=>p.email), 'other', 'Jiné', oldMeta ? new Date(q.updated).getTime() : created, stepDue);
+  if (roles.some(role => isOther_(role) && stopped.indexOf(role) < 0)) add(alertPeople_(q.notifiedOther).map(p=>p.email), 'other', 'Jiné', oldMeta ? new Date(q.updated).getTime() : created, stepDue);
   add(alertPeople_(q.pilots).map(p=>p.email), 'pilot', 'pilot QRAP', oldMeta ? new Date(q.updated).getTime() : new Date(q.decisionAt).getTime(), stepDue);
   acts.filter(a=>a.part==='⑥' && !a.removed && a.ownerEmail).forEach(a =>
     add([a.ownerEmail], 'action:' + a.no, 'akce ' + a.no + (a.done ? ' (hotová)' : ''),

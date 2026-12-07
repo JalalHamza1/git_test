@@ -3227,8 +3227,10 @@ function popisForm(v, isNew, photoState, onPhoto) {
     if (!whoBox) return;
     const R = S.roster.roles || {};
     const ticked = split(F.item('notified').get());
+    const until = S.roster.until || [];
     const line = (role, names, empty) => h('li', null, h('b', null, role + ': '),
-      names.length ? names.join(', ') : h('span', { class: 'sub' }, empty || 'nikdo není nastaven (Správa → Notifikace)'));
+      names.length ? names.join(', ') : h('span', { class: 'sub' }, empty || 'nikdo není nastaven (Správa → Notifikace)'),
+      until.includes(role) || (role === 'Jiné' && until.some(isOther)) ? h('span', { class: 'sub' }, ' – jen do rozhodnutí ④') : null);
     fill(whoBox, ticked.length ? [h('div', { class: 'nw-h' }, 'Upozornění dostanou:'), h('ul', null, ticked.map(role => {
       if (role === PRODUCTION_ROLE) {
         const chosen = productionBox.hidden ? [] : split(F.item('productionSupervisor').names());
@@ -4291,7 +4293,7 @@ function adminPage() {
     // "Name <e-mail>": the chips show the HR name, the form still sends only the e-mail
     const who = e => n.names && n.names[e] ? n.names[e] + ' (' + e + ')' : e;
     const named = list => list.map(e => n.names && n.names[e] ? n.names[e].replace(/[,<>]/g, ' ').trim() + ' <' + e + '>' : e).join(', ');
-    const values = { create:named(n.create), production:named(n.production || []), spuSupervisor:named(split(n.spuSupervisor)), testMode:n.testMode || 'NORMAL', testRecipient:named(split(n.testRecipient)) };
+    const values = { create:named(n.create), production:named(n.production || []), untilDecision:(n.untilDecision || []).join(', '), spuSupervisor:named(split(n.spuSupervisor)), testMode:n.testMode || 'NORMAL', testRecipient:named(split(n.testRecipient)) };
     const roles = n.roles.map((role, index) => {
       const key = 'role' + index;
       values[key] = named(role.emails);
@@ -4312,16 +4314,21 @@ function adminPage() {
       {value:'ONE',label:'Test – pouze jednomu příjemci'}
     ],{req:true,onchange:value=>showIf(tester,value==='ONE')});
 
+    // roles from outside logistics: alerted only until the ④ signature (Supervizor and Manažer logistiky always stay)
+    const untilOpts = (n.productionRole ? [{ value: PRODUCTION_ROLE, label: PRODUCTION_ROLE + ' + APU Manager' }] : []).concat(n.roles.map(r => r.role)
+      .filter(r => r !== LOGISTICS_ROLE && r !== 'Manažer logistiky').map(r => ({ value: r, label: r })));
+    const until = form.checks('untilDecision', 'Po podpisu rozhodnutí ④ už neupozorňovat', untilOpts, { wide: true,
+      help: 'Zaškrtnuté role (lidé mimo logistiku) dostávají upozornění jen do podpisu rozhodnutí ④. Potom jejich upozornění zmizí a dál chodí jen ostatním rolím, pilotům a vlastníkům akcí.' });
     const production = form.people('production', 'Supervizor výroby – na výběr', Object.assign({}, options, {
       help: 'Tito lidé se ve formuláři QRAP ukážou k zaškrtnutí, když je vybrána role Supervizor výroby. Upozornění dostanou jen ti zaškrtnutí.' }));
     const spu = form.people('spuSupervisor','APU Manager',{
       max:1, ph:'Jméno nebo e-mail z HR…',
-      help:'Tato osoba dostane PUSH pokaždé, když je v QRAP vybrána možnost Supervizor výroby.'
+      help:'Tato osoba dostane upozornění, když je v QRAP vybrána možnost Supervizor výroby (jen do podpisu ④, pokud je to zaškrtnuté výše).'
     });
     const b = h('button', { class: 'btn primary', onclick: () => {
       const selected = form.read();
       if (!selected) return;
-      const o = {version:n.version, create:split(selected.create), production:split(selected.production), roles:{}, spuSupervisor:selected.spuSupervisor,testMode:selected.testMode,testRecipient:selected.testRecipient};
+      const o = {version:n.version, create:split(selected.create), production:split(selected.production), untilDecision:split(selected.untilDecision), roles:{}, spuSupervisor:selected.spuSupervisor,testMode:selected.testMode,testRecipient:selected.testRecipient};
       roles.forEach(role => { o.roles[role.label] = split(selected[role.key]); });
       call(b, 'apiSaveNotif', [o]);
     } }, 'Uložit notifikace');
@@ -4344,6 +4351,8 @@ function adminPage() {
       h('div', { class: 'grid' }, create),
       h('div', { class: 'sub-h', style: 'margin-top:16px' }, 'Kdo by měl být upozorněn? – lidé v rolích (dostanou upozornění; první tři role mají i práva)'),
       h('div', { class: 'cols3' }, roleFields),
+      h('div', { class: 'sub-h', style: 'margin-top:16px' }, 'Po rozhodnutí ④'),
+      h('div', { class: 'grid' }, until),
       h('h3',{class:'sub-h'},'Supervizor výroby'),
       n.spuNeedsSelection ? h('p',{class:'note warn'},'V předchozím nastavení bylo více různých příjemců APU. Vyberte jednoho supervizora SPU a uložte notifikace.') : null,
       h('div',{class:'grid'},production,spu),
