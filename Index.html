@@ -2754,13 +2754,16 @@ function closeQrap(q, btn) {
     ok: 'Uzavřít QRAP', cancel: 'Zpět' }).then(ok => { if (ok) submit(btn, 'apiSave', [q.id, 'uzavreni', { version: q.revision }], 6, { done: 'QRAP ' + q.id + ' uzavřen ✓' }); });
 }
 const closable = q => q.status === 'OVĚŘENÍ' || q.status === 'SCHVÁLENÍ';
-/** Paper ⑥, bottom left. */
+/** Paper ⑥, bottom left: one control – "Potvrdit" before, "✓ name · time" (+ Zrušit) after. */
 function eff24Box(q) {
   const wait = closable(q) && !q.eff24At && Date.now() < eff24From(q).getTime();
-  const btn = closable(q) && q.can.effect ? h('button', { class: 'btn small no-print', disabled: wait, title: wait ? 'Možné od ' + fmtDT(eff24From(q).toISOString()) : null,
+  const can = closable(q) && q.can.effect;
+  const btn = can ? h('button', { class: (q.eff24At ? 'link' : 'btn small') + ' no-print', disabled: wait, title: wait ? 'Možné od ' + fmtDT(eff24From(q).toISOString()) : null,
     onclick: e => { e.stopPropagation(); eff24Toggle(q, e.currentTarget); } }, q.eff24At ? 'Zrušit' : 'Potvrdit') : null;
-  return h('div', { class: 'pp-box p6-eff24' }, h('span', { class: 'pp-l' }, 'Efektivita zkontrolována za posledních 24 h'),
-    h('div', null, cb(!!q.eff24At, q.eff24At ? q.eff24By + ' · ' + fmtDT(q.eff24At) : wait ? 'možné od ' + fmtDT(eff24From(q).toISOString()) : '')), btn);
+  const state = q.eff24At ? h('div', { class: 'pp-v' }, '✓ ' + q.eff24By + ' · ' + fmtDT(q.eff24At))
+    : wait ? h('div', { class: 'sub' }, 'možné od ' + fmtDT(eff24From(q).toISOString()))
+    : can ? null : h('div', { class: 'pp-v' }, '……');
+  return h('div', { class: 'pp-box p6-eff24' }, h('span', { class: 'pp-l' }, 'Efektivita zkontrolována za posledních 24 h'), state, btn);
 }
 /** Paper ⑥, bottom right: the button "Uzavřít QRAP" (after closing: who and when). */
 function closeBox(q) {
