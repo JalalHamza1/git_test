@@ -667,7 +667,7 @@ body.busy #app { pointer-events: none; }
 /* ---------- banners under the top bar: offline, "zobrazit jako", a new version ---------- */
 .banner { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 8px var(--gutter); font-size: 14px; font-weight: 600;
   background: var(--warm-soft); color: var(--warm); border-top: 1px solid #f3d3c0; }
-.banner.info { background: var(--accent-soft); color: var(--accent-ink); border-top-color: #cfe8bf; }
+.banner.banner-info { background: var(--accent-soft); color: var(--accent-ink); border-top-color: #cfe8bf; }
 .banner .btn { min-height: 30px; }
 .count { display: block; text-align: right; font-size: 12px; color: var(--ink-3); margin-top: 2px; }
 .count.near { color: var(--warn); font-weight: 600; }
@@ -1596,9 +1596,9 @@ function banners() {
     S.stale && ['board','dash','detail'].includes(S.view) ? h('div', { class: 'banner', role: 'alert' }, '⚠ Data se nedaří obnovit od ' + fmtDT(new Date(checkedAt()).toISOString()) +
       ' – zobrazené údaje mohou být staré. Obnovení se zkusí automaticky.',
       BOOT.url ? h('a', {class:'btn small', href:BOOT.url, target:'_top'}, 'Otevřít aplikaci znovu') : null) : null,
-    S.me.viewAs ? h('div', { class: 'banner info' }, 'Zobrazujete aplikaci jako ' + (S.me.viewAs === '-' ? 'uživatel' : 'manažer') +
+    S.me.viewAs ? h('div', { class: 'banner banner-info' }, 'Zobrazujete aplikaci jako ' + (S.me.viewAs === '-' ? 'uživatel' : 'manažer') +
       ' – i ukládání proběhne s touto rolí.', h('button', { class: 'btn small', onclick: e => setViewAs('', e.currentTarget) }, 'Zpět jako Admin')) : null,
-    S.newBuild ? h('div', { class: 'banner info' }, 'Je k dispozici nová verze aplikace.',
+    S.newBuild ? h('div', { class: 'banner banner-info' }, 'Je k dispozici nová verze aplikace.',
       BOOT.url ? h('a', { class: 'btn small', href: BOOT.url, target: '_top' }, 'Obnovit stránku') : 'Obnovte prosím stránku.') : null
   ];
 }
